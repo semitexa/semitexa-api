@@ -466,6 +466,7 @@ final class ResourceRouteSchemaGeneratorTest extends TestCase
     #[Test]
     public function collection_route_response_schema_carries_meta_pagination(): void
     {
+        // verify:accept-test-change tk-openapi-list-documents-paging-it-does-not-send: ListCustomers declares no #[CollectionPaginated], so its handler may answer {"data": [...]} alone (withResources() with no page); meta stays documented with the same pagination shape but is no longer required, and a declared-policy route still requires it (the next test)
         $registry  = $this->customerRegistry();
         $generator = $this->buildGenerator(
             $registry,
@@ -476,12 +477,11 @@ final class ResourceRouteSchemaGeneratorTest extends TestCase
         self::assertNotNull($route);
 
         $jsonSchema = $route['operation']['responses']['200']['content']['application/json']['schema'];
-        self::assertSame(['data', 'meta'], $jsonSchema['required']);
+        self::assertSame(['data'], $jsonSchema['required'], 'an answer with no meta fits the schema');
         self::assertSame('array', $jsonSchema['properties']['data']['type']);
-        self::assertSame(
-            ['pagination'],
-            $jsonSchema['properties']['meta']['required'],
-        );
+        self::assertSame('object', $jsonSchema['properties']['meta']['type'], 'meta is still documented');
+        self::assertArrayNotHasKey('required', $jsonSchema['properties']['meta']);
+        self::assertStringContainsString('when the handler pages', (string) $jsonSchema['properties']['meta']['description']);
         $pagination = $jsonSchema['properties']['meta']['properties']['pagination'];
         self::assertArrayHasKey('oneOf', $pagination);
         self::assertSame(
@@ -654,6 +654,23 @@ final class ResourceRouteSchemaGeneratorTest extends TestCase
             $names,
             'the document advertises ?cursor= on a route whose runtime answers 400 for it',
         );
+    }
+
+    /** A declared policy answers every request with meta.pagination, so the schema requires it. */
+    #[Test]
+    public function a_declared_pagination_policy_requires_meta_pagination(): void
+    {
+        $registry  = $this->customerRegistry();
+        $generator = $this->buildGenerator(
+            $registry,
+            new InMemoryDiscovery([ListCursorModeCollectionPayload::class]),
+        );
+
+        $jsonSchema = $generator->generatePaths()['/cursor-collection']['get']['responses']['200']['content']['application/json']['schema'];
+
+        self::assertSame(['data', 'meta'], $jsonSchema['required']);
+        self::assertSame(['pagination'], $jsonSchema['properties']['meta']['required']);
+        self::assertArrayNotHasKey('description', $jsonSchema['properties']['meta']);
     }
 
     #[Test]

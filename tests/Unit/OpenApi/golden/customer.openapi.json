@@ -89,8 +89,7 @@
                                 "schema": {
                                     "type": "object",
                                     "required": [
-                                        "data",
-                                        "meta"
+                                        "data"
                                     ],
                                     "properties": {
                                         "data": {
@@ -100,10 +99,8 @@
                                             }
                                         },
                                         "meta": {
+                                            "description": "Present when the handler pages the collection.",
                                             "type": "object",
-                                            "required": [
-                                                "pagination"
-                                            ],
                                             "properties": {
                                                 "pagination": {
                                                     "oneOf": [
