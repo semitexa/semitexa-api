@@ -321,21 +321,21 @@ final class ResourceRouteSchemaGenerator
             ];
         }
 
+        // Without a declared #[CollectionPaginated] policy a handler may answer {"data": [...]} alone (tk-openapi-list-documents-paging-it-does-not-send).
+        $meta = ['type' => 'object', 'required' => ['pagination'], 'properties' => $metaProperties, 'additionalProperties' => false];
+        if (!$hasDeclaredPaginationPolicy) {
+            $meta = ['description' => 'Present when the handler pages the collection.'] + array_diff_key($meta, ['required' => true]);
+        }
         $jsonSchema = $isCollection
             ? [
                 'type'       => 'object',
-                'required'   => ['data', 'meta'],
+                'required'   => $hasDeclaredPaginationPolicy ? ['data', 'meta'] : ['data'],
                 'properties' => [
                     'data' => [
                         'type'  => 'array',
                         'items' => ['$ref' => '#/components/schemas/' . $componentName],
                     ],
-                    'meta' => [
-                        'type'       => 'object',
-                        'required'   => ['pagination'],
-                        'properties' => $metaProperties,
-                        'additionalProperties' => false,
-                    ],
+                    'meta' => $meta,
                 ],
             ]
             : [
