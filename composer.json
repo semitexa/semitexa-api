@@ -12,7 +12,8 @@
     "require": {
         "php": "^8.4",
         "semitexa/core": ">=2026.11.17.2136 || dev-master",
-        "semitexa/auth": "*"
+        "semitexa/auth": "*",
+        "semitexa/orm": "*"
     },
     "require-dev": {
         "semitexa/authorization": "*"
@@ -33,7 +34,8 @@
         },
         "semitexa": {
             "floors": {
-                "semitexa/core": "2026.11.17.2136"
+                "semitexa/core": "2026.11.17.2136",
+                "semitexa/orm": "next"
             }
         }
     },
