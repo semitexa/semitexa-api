@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Api\Auth;
 
 use Semitexa\Api\Domain\Model\MachineCredential;
+use Semitexa\Core\Auth\ActsForAccountInterface;
 use Semitexa\Core\Auth\AuthenticatableInterface;
 
 /**
@@ -22,7 +23,7 @@ use Semitexa\Core\Auth\AuthenticatableInterface;
  * }
  * ```
  */
-final readonly class MachinePrincipal implements AuthenticatableInterface
+final readonly class MachinePrincipal implements AuthenticatableInterface, ActsForAccountInterface
 {
     public function __construct(
         public readonly MachineCredential $credential,
@@ -57,5 +58,11 @@ final readonly class MachinePrincipal implements AuthenticatableInterface
     public function hasScope(string $scope): bool
     {
         return $this->credential->hasScope($scope);
+    }
+
+    /** The account a personal access token acts as; null for a service credential. */
+    public function actingAccountId(): ?string
+    {
+        return $this->credential->getOwnerUserId();
     }
 }

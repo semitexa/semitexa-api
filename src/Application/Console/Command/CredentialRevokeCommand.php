@@ -39,7 +39,8 @@ final class CredentialRevokeCommand extends BaseCommand
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $io = new SymfonyStyle($input, $output);
-        $id = (string) $input->getArgument('id');
+        $id = $input->getArgument('id');
+        $id = is_string($id) ? $id : '';
         $credential = MachineAuthHandler::canBeAnId($id) ? $this->credentials->findById($id) : null;
         if ($credential === null || $credential->isRevoked()) {
             $io->error("No active machine credential {$id}.");
@@ -52,6 +53,11 @@ final class CredentialRevokeCommand extends BaseCommand
             // token printed would be refused on its first call.
             if ($credential->isExpired()) {
                 $io->error("Machine credential {$id} has expired; a new secret would not revive it. Issue a new one with api:credential:issue.");
+
+                return self::FAILURE;
+            }
+            if ($credential->getOwnerUserId() !== null) {
+                $io->error("Machine credential {$id} is a personal access token; revoke it, and its account issues a new one.");
 
                 return self::FAILURE;
             }

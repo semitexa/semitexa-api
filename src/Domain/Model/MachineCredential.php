@@ -44,6 +44,11 @@ final readonly class MachineCredential
         private readonly ?\DateTimeImmutable $revokedAt = null,
         /** After this the credential no longer authenticates; null = no expiry. */
         private readonly ?\DateTimeImmutable $expiresAt = null,
+        /**
+         * The account this credential acts as (a personal access token); null for a
+         * service credential that acts as nobody. Its rows are that account's.
+         */
+        private readonly ?string $ownerUserId = null,
     ) {
         $this->requestCount = max(0, $requestCount);
     }
@@ -124,6 +129,17 @@ final readonly class MachineCredential
         return $this->revokedAt;
     }
 
+    public function getOwnerUserId(): ?string
+    {
+        return $this->ownerUserId;
+    }
+
+    /** Whether this is a personal access token of $userId (never true for a blank id). */
+    public function isOwnedBy(string $userId): bool
+    {
+        return $this->ownerUserId !== null && trim($userId) !== '' && hash_equals($this->ownerUserId, $userId);
+    }
+
     // --- Mutation ---
 
     public function revoke(?\DateTimeImmutable $revokedAt = null): self
@@ -140,6 +156,7 @@ final readonly class MachineCredential
             rotatedAt: $this->rotatedAt,
             revokedAt: $revokedAt ?? new \DateTimeImmutable(),
             expiresAt: $this->expiresAt,
+            ownerUserId: $this->ownerUserId,
         );
     }
 
@@ -161,6 +178,7 @@ final readonly class MachineCredential
             rotatedAt: $rotatedAt ?? new \DateTimeImmutable(),
             revokedAt: $this->revokedAt,
             expiresAt: $this->expiresAt,
+            ownerUserId: $this->ownerUserId,
         );
     }
 
@@ -182,6 +200,7 @@ final readonly class MachineCredential
             rotatedAt: $this->rotatedAt,
             revokedAt: $this->revokedAt,
             expiresAt: $this->expiresAt,
+            ownerUserId: $this->ownerUserId,
         );
     }
 

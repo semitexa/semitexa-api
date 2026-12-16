@@ -5,9 +5,13 @@ declare(strict_types=1);
 namespace Semitexa\Api\Application\Service\Credential;
 
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Auth\MachineAuthHandler;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Core\Attribute\AsService;
 use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Auth\Event\MachineCredentialIssued;
+use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
+use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Orm\Application\Service\Uuid7;
 
 /**
@@ -20,6 +24,13 @@ final class MachineCredentialIssuer
 {
     #[InjectAsReadonly]
     protected MachineCredentialRepositoryInterface $credentials;
+
+    /** Optional: without it nothing is journaled, and issuing still works. */
+    #[InjectAsReadonly(optional: true)]
+    protected EventDispatcherInterface $events;
+
+    /** The only scope a personal access token holds. */
+    public const ACCOUNT_SCOPE = 'mcp';
 
     /** @param list<string> $scopes */
     public function issue(string $clientName, array $scopes, ?string $tenantId = null, ?\DateTimeImmutable $expiresAt = null): IssuedMachineCredential
@@ -43,13 +54,57 @@ final class MachineCredentialIssuer
             expiresAt: $expiresAt,
         );
         $this->credentials->save($credential);
+        $this->issued($credential);
 
         return new IssuedMachineCredential($credential, $credential->getId() . ':' . $secret);
     }
 
-    /** A new secret for the same credential; the old one stops working at once. */
+    /**
+     * A personal access token: it acts as $ownerUserId, on the one site $tenantId, and holds
+     * only the `mcp` scope, whatever a caller would ask for. A token that would work on every
+     * site, or as nobody in particular, is not one an account can hold.
+     */
+    public function issueForAccount(string $ownerUserId, string $tenantId, string $name, ?\DateTimeImmutable $expiresAt = null): IssuedMachineCredential
+    {
+        $ownerUserId = trim($ownerUserId);
+        $tenantId = trim($tenantId);
+        $name = trim($name);
+        if ($ownerUserId === '' || $tenantId === '') {
+            throw new \InvalidArgumentException('A personal access token needs an account and the site it works on.');
+        }
+        if ($name === '') {
+            throw new \InvalidArgumentException('A personal access token needs a name.');
+        }
+        if ($expiresAt !== null && $expiresAt <= new \DateTimeImmutable()) {
+            throw new \InvalidArgumentException('A machine credential cannot expire in the past.');
+        }
+
+        $secret = self::secret();
+        $credential = new MachineCredential(
+            id: Uuid7::generate(),
+            clientName: $name,
+            secretHash: self::hash($secret),
+            scopes: [self::ACCOUNT_SCOPE],
+            tenantId: $tenantId,
+            expiresAt: $expiresAt,
+            ownerUserId: $ownerUserId,
+        );
+        $this->credentials->save($credential);
+        $this->issued($credential);
+
+        return new IssuedMachineCredential($credential, $credential->getId() . ':' . $secret);
+    }
+
+    /**
+     * A new secret for the same credential; the old one stops working at once. Not for a
+     * personal access token: its account revokes it and issues a new one, which the account's
+     * journal records, instead of a secret changing under the same id unseen.
+     */
     public function rotate(MachineCredential $credential): IssuedMachineCredential
     {
+        if ($credential->getOwnerUserId() !== null) {
+            throw new \InvalidArgumentException('A personal access token is not rotated: revoke it and issue a new one.');
+        }
         $secret = self::secret();
         $rotated = $credential->rotateSecretHash(self::hash($secret));
         $this->credentials->update($rotated);
@@ -61,8 +116,32 @@ final class MachineCredentialIssuer
     {
         $revoked = $credential->revoke();
         $this->credentials->update($revoked);
+        if (isset($this->events) && !$credential->isRevoked()) {
+            $this->events->dispatch(new MachineCredentialRevoked($revoked->getId(), $revoked->getOwnerUserId(), $revoked->getTenantId(), $revoked->getClientName()));
+        }
 
         return $revoked;
+    }
+
+    /**
+     * An account revoking one of its own tokens. Null when $credentialId is no token of
+     * $ownerUserId: another account's token and one that does not exist look the same.
+     */
+    public function revokeForAccount(string $credentialId, string $ownerUserId): ?MachineCredential
+    {
+        $credential = MachineAuthHandler::canBeAnId($credentialId) ? $this->credentials->findById($credentialId) : null;
+        if ($credential === null || !$credential->isOwnedBy($ownerUserId)) {
+            return null;
+        }
+
+        return $credential->isRevoked() ? $credential : $this->revoke($credential);
+    }
+
+    private function issued(MachineCredential $credential): void
+    {
+        if (isset($this->events)) {
+            $this->events->dispatch(new MachineCredentialIssued($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+        }
     }
 
     private static function secret(): string
