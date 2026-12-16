@@ -12,6 +12,7 @@ use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Auth\Event\MachineCredentialIssued;
 use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
 use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Orm\Application\Service\Uuid7;
 
 /**
@@ -83,7 +84,7 @@ final class MachineCredentialIssuer
         $credential = new MachineCredential(
             id: Uuid7::generate(),
             clientName: $name,
-            secretHash: self::hash($secret),
+            secretHash: MachineCredential::ACCOUNT_HASH_MARK . self::hash($secret),
             scopes: [self::ACCOUNT_SCOPE],
             tenantId: $tenantId,
             expiresAt: $expiresAt,
@@ -116,9 +117,7 @@ final class MachineCredentialIssuer
     {
         $revoked = $credential->revoke();
         $this->credentials->update($revoked);
-        if (isset($this->events) && !$credential->isRevoked()) {
-            $this->events->dispatch(new MachineCredentialRevoked($revoked->getId(), $revoked->getOwnerUserId(), $revoked->getTenantId(), $revoked->getClientName()));
-        }
+        $this->notifyRevoked($revoked);
 
         return $revoked;
     }
@@ -134,13 +133,40 @@ final class MachineCredentialIssuer
             return null;
         }
 
-        return $credential->isRevoked() ? $credential : $this->revoke($credential);
+        if ($credential->isRevoked()) {
+            // Revoking again reports it again: a report lost after the revoke was saved has a
+            // way back, and the account's journal keeps one entry per token (review, api#48).
+            $this->notifyRevoked($credential);
+
+            return $credential;
+        }
+
+        return $this->revoke($credential);
     }
 
     private function issued(MachineCredential $credential): void
     {
-        if (isset($this->events)) {
-            $this->events->dispatch(new MachineCredentialIssued($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+        $this->notify(new MachineCredentialIssued($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+    }
+
+    private function notifyRevoked(MachineCredential $credential): void
+    {
+        $this->notify(new MachineCredentialRevoked($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+    }
+
+    /**
+     * A listener that fails never undoes the change it was told about: the token was saved
+     * and is shown once, the revoke holds (review, api#48). The failure is logged.
+     */
+    private function notify(object $event): void
+    {
+        if (!isset($this->events)) {
+            return;
+        }
+        try {
+            $this->events->dispatch($event);
+        } catch (\Throwable $e) {
+            StaticLoggerBridge::error('api', 'A machine credential event could not be handed off.', ['event' => $event::class, 'error' => $e->getMessage()]);
         }
     }
 

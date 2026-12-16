@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Semitexa\Api\Application\Db\MySQL\Repository;
 
 use Semitexa\Api\Application\Db\MySQL\Model\MachineCredentialResourceModel;
+use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialUsageRecorderInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
@@ -16,7 +17,7 @@ use Semitexa\Orm\Query\Direction;
 use Semitexa\Orm\Repository\DomainRepository;
 
 #[SatisfiesRepositoryContract(of: MachineCredentialRepositoryInterface::class)]
-final class MachineCredentialRepository implements MachineCredentialRepositoryInterface, MachineCredentialUsageRecorderInterface
+final class MachineCredentialRepository implements MachineCredentialRepositoryInterface, MachineCredentialUsageRecorderInterface, MachineCredentialFirstUseClaimInterface
 {
     #[InjectAsReadonly]
     protected OrmManager $orm;
@@ -56,6 +57,24 @@ final class MachineCredentialRepository implements MachineCredentialRepositoryIn
              SET last_used_at = :at, request_count = request_count + 1
              WHERE id = :id AND revoked_at IS NULL',
             ['at' => $at->format('Y-m-d H:i:s'), 'id' => Uuid7::toBytes($credentialId)],
+        );
+    }
+
+    public function claimFirstUse(string $credentialId, \DateTimeImmutable $at): bool
+    {
+        return $this->orm()->getQueryAdapter()->execute(
+            'UPDATE api_machine_credentials
+             SET first_used_at = :at
+             WHERE id = :id AND first_used_at IS NULL AND revoked_at IS NULL',
+            ['at' => $at->format('Y-m-d H:i:s'), 'id' => Uuid7::toBytes($credentialId)],
+        )->rowCount === 1;
+    }
+
+    public function releaseFirstUse(string $credentialId): void
+    {
+        $this->orm()->getQueryAdapter()->execute(
+            'UPDATE api_machine_credentials SET first_used_at = NULL WHERE id = :id',
+            ['id' => Uuid7::toBytes($credentialId)],
         );
     }
 

@@ -56,5 +56,7 @@ final readonly class MachineCredentialResourceModel
         public ?\DateTimeImmutable $expiresAt = null,
         #[Column(name: 'owner_user_id', type: MySqlType::Varchar, length: 64, nullable: true)]
         public ?string $ownerUserId = null,
+        #[Column(name: 'first_used_at', type: MySqlType::Datetime, nullable: true)]
+        public ?\DateTimeImmutable $firstUsedAt = null,
     ) {}
 }

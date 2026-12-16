@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Auth;
 
+use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Api\Domain\Contract\MachineCredentialUsageRecorderInterface;
 use Semitexa\Auth\Attribute\AsAuthHandler;
 use Semitexa\Auth\Domain\Contract\AuthHandlerInterface;
@@ -14,6 +16,7 @@ use Semitexa\Core\Attribute\WorkerState;
 use Semitexa\Core\Auth\AuthResult;
 use Semitexa\Core\Auth\Event\MachineCredentialFirstUsed;
 use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
@@ -119,7 +122,7 @@ final class MachineAuthHandler implements AuthHandlerInterface
             return AuthResult::failed($reason);
         }
 
-        $firstUse = $credential->getLastUsedAt() === null;
+        $firstUse = $credential->getFirstUsedAt() === null;
 
         // Only the audit columns: writing the whole row read before the
         // password check could put back a revoke or rotation made meanwhile.
@@ -131,13 +134,32 @@ final class MachineAuthHandler implements AuthHandlerInterface
             $this->credentials->update($credential);
         }
 
-        if ($firstUse && isset($this->events)) {
-            $this->events->dispatch(new MachineCredentialFirstUsed($credential->getId(), $owner, $boundTo, $credential->getClientName()));
+        if ($firstUse) {
+            $this->reportFirstUse($credential, $now);
         }
 
         // Service-domain success — the runtime auth gate uses the subject type
         // to refuse service tokens on user-protected routes and vice versa.
         return AuthResult::successAsService(new MachinePrincipal($credential));
+    }
+
+    /**
+     * The first use, reported by the one request that claims it (review, api#48). A report
+     * that could not be handed off releases the claim, so the next request reports it again;
+     * the request itself still succeeds: the journal is evidence, not the gate.
+     */
+    private function reportFirstUse(MachineCredential $credential, \DateTimeImmutable $now): void
+    {
+        if (!isset($this->events) || !$this->credentials instanceof MachineCredentialFirstUseClaimInterface
+            || !$this->credentials->claimFirstUse($credential->getId(), $now)) {
+            return;
+        }
+        try {
+            $this->events->dispatch(new MachineCredentialFirstUsed($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+        } catch (\Throwable $e) {
+            $this->credentials->releaseFirstUse($credential->getId());
+            StaticLoggerBridge::error('api', 'A machine credential\'s first use could not be reported; the next request reports it again.', ['credential' => $credential->getId(), 'error' => $e->getMessage()]);
+        }
     }
 
     /**

@@ -10,6 +10,7 @@ use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Auth\MachineAuthHandler;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Auth\MachinePrincipal;
+use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Api\Pipeline\RequiresScopeListener;
@@ -55,7 +56,7 @@ final class PersonalAccessTokenTest extends TestCase
         self::assertInstanceOf(MachineCredentialFirstUsed::class, $events->seen[1] ?? null);
 
         // Its first use is journaled once.
-        $this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], $events);
+        self::assertTrue($this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], $events)?->success);
         self::assertCount(2, $events->seen);
     }
 
@@ -104,9 +105,9 @@ final class PersonalAccessTokenTest extends TestCase
         $revoked = $issuer->revokeForAccount($id, 'alice');
         self::assertTrue($revoked?->isRevoked());
         self::assertInstanceOf(MachineCredentialRevoked::class, $events->seen[1] ?? null);
-        // Revoking again journals nothing more.
-        $issuer->revokeForAccount($id, 'alice');
-        self::assertCount(2, $events->seen);
+        // Revoking again reports it again: a report lost after the revoke has a way back.
+        self::assertTrue($issuer->revokeForAccount($id, 'alice')?->isRevoked());
+        self::assertInstanceOf(MachineCredentialRevoked::class, $events->seen[2] ?? null);
 
         $this->expectException(\InvalidArgumentException::class);
         $issuer->rotate(new MachineCredential(id: 'c', clientName: 'n', secretHash: 'h', scopes: ['mcp'], tenantId: 'museum', ownerUserId: 'alice'));
@@ -140,6 +141,58 @@ final class PersonalAccessTokenTest extends TestCase
         return $context;
     }
 
+    /** A release before owners reads the row as a service credential: its hash must not verify there (review, api#48). */
+    #[Test]
+    public function an_older_reader_cannot_verify_a_personal_token_and_an_owner_needs_the_mark(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $issued = $issuer->issueForAccount('alice', 'museum', 'claude desktop');
+        $secret = substr($issued->token, strlen($issued->credential->getId()) + 1);
+        $stored = $issued->credential->getSecretHash();
+
+        self::assertStringStartsWith(MachineCredential::ACCOUNT_HASH_MARK, $stored);
+        self::assertFalse(password_verify($secret, $stored), 'what the old verifySecret() does');
+        self::assertTrue($issued->credential->verifySecret($secret));
+        // An owner written onto a service row, or the mark without an owner, verifies nothing.
+        $plain = password_hash('s3cret', PASSWORD_ARGON2ID);
+        self::assertTrue((new MachineCredential(id: 'c', clientName: 'n', secretHash: $plain))->verifySecret('s3cret'));
+        self::assertFalse((new MachineCredential(id: 'c', clientName: 'n', secretHash: $plain, ownerUserId: 'alice'))->verifySecret('s3cret'));
+        self::assertFalse((new MachineCredential(id: 'c', clientName: 'n', secretHash: MachineCredential::ACCOUNT_HASH_MARK . $plain))->verifySecret('s3cret'));
+        self::assertNotNull($store->findById($issued->credential->getId()));
+    }
+
+    /** Two requests that read a never-used token report one first use; a report that failed is made again. */
+    #[Test]
+    public function the_first_use_is_reported_by_one_request_and_again_if_it_was_lost(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $token = $issuer->issueForAccount('alice', 'museum', 'claude desktop')->token;
+        $accounts = ['alice' => new PatAccount('alice', 'museum')];
+        // The fake never writes first_used_at to the row: every read looks never-used, as two
+        // requests that read it at once do.
+
+        $failing = new PatEvents(fail: true);
+        self::assertTrue($this->authenticate($store, $token, 'museum', $accounts, $failing)?->success, 'a lost report fails no request');
+        self::assertSame([], $failing->seen);
+
+        $events = new PatEvents();
+        $this->authenticate($store, $token, 'museum', $accounts, $events);
+        $this->authenticate($store, $token, 'museum', $accounts, $events);
+        self::assertCount(1, array_filter($events->seen, static fn (object $e): bool => $e instanceof MachineCredentialFirstUsed));
+    }
+
+    /** A listener that fails never costs the one-time token (review, api#48). */
+    #[Test]
+    public function a_failing_listener_still_returns_the_token(): void
+    {
+        [$store, $issuer] = $this->issuer(new PatEvents(fail: true));
+        $issued = $issuer->issueForAccount('alice', 'museum', 'claude desktop');
+
+        self::assertNotSame('', $issued->token);
+        self::assertNotNull($store->findById($issued->credential->getId()));
+        self::assertTrue($issuer->revokeForAccount($issued->credential->getId(), 'alice')?->isRevoked());
+    }
+
     #[Test]
     public function a_service_credential_acts_as_nobody(): void
     {
@@ -149,10 +202,10 @@ final class PersonalAccessTokenTest extends TestCase
     }
 
     /** @return array{0: PatCredentials, 1: MachineCredentialIssuer, 2: PatEvents} */
-    private function issuer(): array
+    private function issuer(?PatEvents $events = null): array
     {
         $store = new PatCredentials();
-        $events = new PatEvents();
+        $events ??= new PatEvents();
         $issuer = new MachineCredentialIssuer();
         (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $store);
         (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events);
@@ -185,6 +238,8 @@ final class PatEvents implements EventDispatcherInterface
     /** @var list<object> */
     public array $seen = [];
 
+    public function __construct(private bool $fail = false) {}
+
     /** @param array<string, mixed> $payload */
     public function create(string $eventClass, array $payload): object
     {
@@ -193,6 +248,9 @@ final class PatEvents implements EventDispatcherInterface
 
     public function dispatch(object $event): void
     {
+        if ($this->fail) {
+            throw new \RuntimeException('the journal is down');
+        }
         $this->seen[] = $event;
     }
 
@@ -231,12 +289,24 @@ final class PatAccountWithoutSite implements AuthenticatableInterface
     public function getAuthIdentifier(): mixed { return $this->id; }
 }
 
-final class PatCredentials implements MachineCredentialRepositoryInterface
+final class PatCredentials implements MachineCredentialRepositoryInterface, MachineCredentialFirstUseClaimInterface
 {
     /** @var array<string, MachineCredential> */
     private array $byId = [];
+    /** @var array<string, true> */
+    private array $firstUsed = [];
 
     public function findById(string $id): ?MachineCredential { return $this->byId[$id] ?? null; }
+    public function claimFirstUse(string $credentialId, \DateTimeImmutable $at): bool
+    {
+        if (isset($this->firstUsed[$credentialId])) {
+            return false;
+        }
+        $this->firstUsed[$credentialId] = true;
+
+        return true;
+    }
+    public function releaseFirstUse(string $credentialId): void { unset($this->firstUsed[$credentialId]); }
     public function findByClientName(string $clientName): ?MachineCredential { return null; }
     public function save(MachineCredential $credential): void { $this->byId[$credential->getId()] = $credential; }
     public function update(MachineCredential $credential): void { $this->byId[$credential->getId()] = $credential; }

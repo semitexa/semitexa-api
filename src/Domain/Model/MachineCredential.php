@@ -24,6 +24,13 @@ namespace Semitexa\Api\Domain\Model;
  */
 final readonly class MachineCredential
 {
+    /**
+     * Prefixed to a personal access token's hash. A release that predates owners reads such a
+     * row as an ordinary service credential and would let it act beyond its account; with the
+     * mark, password_verify() never matches there, so an old reader refuses it (review, api#48).
+     */
+    public const ACCOUNT_HASH_MARK = 'acct$';
+
     private int $requestCount;
 
     /**
@@ -49,6 +56,8 @@ final readonly class MachineCredential
          * service credential that acts as nobody. Its rows are that account's.
          */
         private readonly ?string $ownerUserId = null,
+        /** When it first authenticated, claimed once (see MachineCredentialFirstUseClaimInterface). */
+        private readonly ?\DateTimeImmutable $firstUsedAt = null,
     ) {
         $this->requestCount = max(0, $requestCount);
     }
@@ -129,6 +138,11 @@ final readonly class MachineCredential
         return $this->revokedAt;
     }
 
+    public function getFirstUsedAt(): ?\DateTimeImmutable
+    {
+        return $this->firstUsedAt;
+    }
+
     public function getOwnerUserId(): ?string
     {
         return $this->ownerUserId;
@@ -157,6 +171,7 @@ final readonly class MachineCredential
             revokedAt: $revokedAt ?? new \DateTimeImmutable(),
             expiresAt: $this->expiresAt,
             ownerUserId: $this->ownerUserId,
+            firstUsedAt: $this->firstUsedAt,
         );
     }
 
@@ -179,6 +194,7 @@ final readonly class MachineCredential
             revokedAt: $this->revokedAt,
             expiresAt: $this->expiresAt,
             ownerUserId: $this->ownerUserId,
+            firstUsedAt: $this->firstUsedAt,
         );
     }
 
@@ -201,6 +217,7 @@ final readonly class MachineCredential
             revokedAt: $this->revokedAt,
             expiresAt: $this->expiresAt,
             ownerUserId: $this->ownerUserId,
+            firstUsedAt: $this->firstUsedAt,
         );
     }
 
@@ -210,6 +227,12 @@ final readonly class MachineCredential
      */
     public function verifySecret(string $rawSecret): bool
     {
-        return password_verify($rawSecret, $this->secretHash);
+        // A personal token's hash carries the mark, and only a personal token's does: an owner
+        // written onto a service row, or a marked hash without an owner, verifies nothing.
+        $marked = str_starts_with($this->secretHash, self::ACCOUNT_HASH_MARK);
+        $hash = $marked ? substr($this->secretHash, strlen(self::ACCOUNT_HASH_MARK)) : $this->secretHash;
+        $verified = password_verify($rawSecret, $hash);
+
+        return $verified && $marked === ($this->ownerUserId !== null);
     }
 }
