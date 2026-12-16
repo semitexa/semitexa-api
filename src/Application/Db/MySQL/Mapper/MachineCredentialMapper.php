@@ -28,6 +28,8 @@ final class MachineCredentialMapper implements ResourceModelMapperInterface
             rotatedAt: $resourceModel->rotatedAt,
             revokedAt: $resourceModel->revokedAt,
             expiresAt: $resourceModel->expiresAt,
+            ownerUserId: $resourceModel->ownerUserId,
+            firstUsedAt: $resourceModel->firstUsedAt,
         );
     }
 
@@ -47,6 +49,8 @@ final class MachineCredentialMapper implements ResourceModelMapperInterface
             rotatedAt: $domainModel->getRotatedAt(),
             revokedAt: $domainModel->getRevokedAt(),
             expiresAt: $domainModel->getExpiresAt(),
+            ownerUserId: $domainModel->getOwnerUserId(),
+            firstUsedAt: $domainModel->getFirstUsedAt(),
         );
     }
 }

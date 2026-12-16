@@ -4,13 +4,19 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Auth;
 
+use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Api\Domain\Contract\MachineCredentialUsageRecorderInterface;
 use Semitexa\Auth\Attribute\AsAuthHandler;
 use Semitexa\Auth\Domain\Contract\AuthHandlerInterface;
+use Semitexa\Auth\Domain\Contract\UserProviderInterface;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\WorkerState;
 use Semitexa\Core\Auth\AuthResult;
+use Semitexa\Core\Auth\Event\MachineCredentialFirstUsed;
+use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
@@ -44,6 +50,17 @@ final class MachineAuthHandler implements AuthHandlerInterface
 
     #[InjectAsReadonly]
     protected TenantContextStoreInterface $tenantContextStore;
+
+    /**
+     * The accounts personal access tokens act as. Optional: semitexa/auth binds no provider
+     * (platform-user does), and without one such a token never authenticates (Fable).
+     */
+    #[InjectAsReadonly(optional: true)]
+    protected UserProviderInterface $users;
+
+    /** Optional: journals a token's first use. */
+    #[InjectAsReadonly(optional: true)]
+    protected EventDispatcherInterface $events;
 
     #[WorkerState('A throwaway hash of a random secret; the same for every request by design.')]
     private static ?string $dummyHash = null;
@@ -98,6 +115,15 @@ final class MachineAuthHandler implements AuthHandlerInterface
             return AuthResult::failed('Machine credential is not valid for this tenant.');
         }
 
+        // A personal access token is its account, no more: a disabled or deleted account,
+        // one the provider cannot find, or one of another site, ends what it can do at once.
+        $owner = $credential->getOwnerUserId();
+        if ($owner !== null && ($reason = $this->whyTheOwnerCannotAct($owner, $boundTo)) !== null) {
+            return AuthResult::failed($reason);
+        }
+
+        $firstUse = $credential->getFirstUsedAt() === null;
+
         // Only the audit columns: writing the whole row read before the
         // password check could put back a revoke or rotation made meanwhile.
         if ($this->credentials instanceof MachineCredentialUsageRecorderInterface) {
@@ -108,9 +134,54 @@ final class MachineAuthHandler implements AuthHandlerInterface
             $this->credentials->update($credential);
         }
 
+        if ($firstUse) {
+            $this->reportFirstUse($credential, $now);
+        }
+
         // Service-domain success — the runtime auth gate uses the subject type
         // to refuse service tokens on user-protected routes and vice versa.
         return AuthResult::successAsService(new MachinePrincipal($credential));
+    }
+
+    /**
+     * The first use, reported by the one request that claims it (review, api#48). A report
+     * that could not be handed off releases the claim, so the next request reports it again;
+     * the request itself still succeeds: the journal is evidence, not the gate.
+     */
+    private function reportFirstUse(MachineCredential $credential, \DateTimeImmutable $now): void
+    {
+        if (!isset($this->events) || !$this->credentials instanceof MachineCredentialFirstUseClaimInterface
+            || !$this->credentials->claimFirstUse($credential->getId(), $now)) {
+            return;
+        }
+        try {
+            $this->events->dispatch(new MachineCredentialFirstUsed($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+        } catch (\Throwable $e) {
+            $this->credentials->releaseFirstUse($credential->getId());
+            StaticLoggerBridge::error('api', 'A machine credential\'s first use could not be reported; the next request reports it again.', ['credential' => $credential->getId(), 'error' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Why the account a personal access token acts as cannot act now; null when it can.
+     * Fails closed: no user provider, no account, no site bound, or an account that does
+     * not say which site it belongs to.
+     */
+    private function whyTheOwnerCannotAct(string $owner, ?string $boundTo): ?string
+    {
+        if ($boundTo === null || !isset($this->users)) {
+            return 'Personal access token cannot be checked against its account.';
+        }
+        $account = $this->users->findById($owner);
+        if ($account === null) {
+            return 'The account of this personal access token is no longer active.';
+        }
+        $site = method_exists($account, 'getTenantId') ? $account->getTenantId() : null;
+        if (!is_string($site) || $site !== $boundTo) {
+            return 'Personal access token is not valid for this account.';
+        }
+
+        return null;
     }
 
     /**

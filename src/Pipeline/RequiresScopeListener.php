@@ -29,11 +29,17 @@ final class RequiresScopeListener implements PipelineListenerInterface
         for ($class = new \ReflectionClass($context->requestDto); $class !== false && $required === []; $class = $class->getParentClass()) {
             $required = $class->getAttributes(RequiresScope::class);
         }
+        $principal = $context->authResult?->success === true ? $context->authResult->user : null;
         if ($required === []) {
+            // A personal access token reaches only routes that name the scopes it holds:
+            // on any other service route it would act as its account beyond `mcp` (Fable).
+            if ($principal instanceof MachinePrincipal && $principal->actingAccountId() !== null) {
+                throw new AccessDeniedException('A personal access token reaches only routes that require its scope.');
+            }
+
             return;
         }
 
-        $principal = $context->authResult?->success === true ? $context->authResult->user : null;
         if (!$principal instanceof MachinePrincipal) {
             throw new AccessDeniedException('This route needs a machine credential.');
         }
