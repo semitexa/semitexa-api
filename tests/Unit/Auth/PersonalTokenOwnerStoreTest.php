@@ -7,7 +7,12 @@ namespace Semitexa\Api\Tests\Unit\Auth;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\MachineCredentialRepository;
+use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
+use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
+use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
+use Semitexa\Core\Auth\Event\UserPasswordReset;
+use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Core\Auth\Event\UserDeleted;
 use Semitexa\Orm\Application\Service\Uuid7;
@@ -66,6 +71,46 @@ final class PersonalTokenOwnerStoreTest extends TestCase
         // Nothing left to revoke the second time.
         self::assertSame(0, $this->store->revokeAllOwnedBy('alice', new \DateTimeImmutable()));
         self::assertSame(0, $this->store->revokeAllOwnedBy('', new \DateTimeImmutable()));
+    }
+
+    #[Test]
+    public function a_reset_password_revokes_the_account_s_tokens_each_reported_and_nobody_else_s(): void
+    {
+        $live = $this->token('alice', '-2 days');
+        $gone = $this->token('alice', '-1 day');
+        $bobs = $this->token('bob', '-1 day');
+        $this->store->update($this->store->findById($gone)?->revoke(new \DateTimeImmutable('-1 hour')) ?? throw new \LogicException('no token'));
+
+        $events = new class implements EventDispatcherInterface {
+            /** @var list<object> */
+            public array $sent = [];
+            /** @param array<string, mixed> $payload */
+            public function create(string $eventClass, array $payload): object
+            {
+                return new $eventClass();
+            }
+            public function dispatch(object $event): void
+            {
+                $this->sent[] = $event;
+            }
+            public function addPostDispatchHook(callable $hook): void {}
+        };
+        $issuer = new MachineCredentialIssuer();
+        (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $this->store);
+        (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events);
+        $listener = new RevokeResetAccountTokensListener();
+        (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $this->store);
+        (new \ReflectionProperty($listener, 'issuer'))->setValue($listener, $issuer);
+
+        $listener->handle(new UserPasswordReset('alice', 'museum'));
+
+        self::assertTrue($this->store->findById($live)?->isRevoked());
+        self::assertFalse($this->store->findById($bobs)?->isRevoked());
+        // One report for the token the reset ended; the one revoked before is not reported again.
+        self::assertSame([$live], array_map(
+            static fn (object $e): string => $e instanceof MachineCredentialRevoked ? $e->getCredentialId() : $e::class,
+            $events->sent,
+        ));
     }
 
     private function token(?string $owner, string $created): string
