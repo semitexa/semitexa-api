@@ -1,0 +1,86 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Tests\Unit\Auth;
+
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Api\Application\Db\MySQL\Repository\MachineCredentialRepository;
+use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
+use Semitexa\Api\Domain\Model\MachineCredential;
+use Semitexa\Core\Auth\Event\UserDeleted;
+use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\OrmManager;
+
+/**
+ * An account's tokens are listed for it alone, and a deleted account's tokens are revoked
+ * with it, nobody else's (tk-osbase-mcp-acts-as-member).
+ */
+final class PersonalTokenOwnerStoreTest extends TestCase
+{
+    private OrmManager $orm;
+    private MachineCredentialRepository $store;
+
+    protected function setUp(): void
+    {
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+        $this->orm->getAdapter()->execute(
+            'CREATE TABLE api_machine_credentials (
+                id BLOB PRIMARY KEY, client_name VARCHAR(255) NOT NULL, secret_hash TEXT NOT NULL,
+                scopes_json TEXT NOT NULL, tenant_id VARCHAR(64) NULL, created_at DATETIME NOT NULL,
+                last_used_at DATETIME NULL, request_count INT NOT NULL DEFAULT 0, rotated_at DATETIME NULL,
+                revoked_at DATETIME NULL, expires_at DATETIME NULL, owner_user_id VARCHAR(64) NULL,
+                first_used_at DATETIME NULL
+            )',
+        );
+        $this->store = new MachineCredentialRepository();
+        (new \ReflectionProperty($this->store, 'orm'))->setValue($this->store, $this->orm);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->orm->shutdown();
+    }
+
+    #[Test]
+    public function an_account_s_tokens_are_listed_for_it_alone_and_revoked_when_it_is_deleted(): void
+    {
+        $older = $this->token('alice', '-2 days');
+        $newer = $this->token('alice', '-1 day');
+        $bobs = $this->token('bob', '-1 day');
+        $service = $this->token(null, '-1 day');
+
+        self::assertSame([$newer, $older], array_map(static fn (MachineCredential $c): string => $c->getId(), $this->store->findOwnedBy('alice')));
+        self::assertSame([], $this->store->findOwnedBy(''));
+
+        $listener = new RevokeDeletedAccountTokensListener();
+        (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $this->store);
+        $listener->handle(new UserDeleted('alice', 'museum'));
+
+        self::assertTrue($this->store->findById($older)?->isRevoked());
+        self::assertTrue($this->store->findById($newer)?->isRevoked());
+        self::assertFalse($this->store->findById($bobs)?->isRevoked());
+        self::assertFalse($this->store->findById($service)?->isRevoked());
+        // Nothing left to revoke the second time.
+        self::assertSame(0, $this->store->revokeAllOwnedBy('alice', new \DateTimeImmutable()));
+        self::assertSame(0, $this->store->revokeAllOwnedBy('', new \DateTimeImmutable()));
+    }
+
+    private function token(?string $owner, string $created): string
+    {
+        $id = Uuid7::generate();
+        $this->store->save(new MachineCredential(
+            id: $id,
+            clientName: 'token ' . $id,
+            secretHash: 'h',
+            scopes: ['mcp'],
+            tenantId: 'museum',
+            createdAt: new \DateTimeImmutable($created),
+            ownerUserId: $owner,
+        ));
+
+        return $id;
+    }
+}

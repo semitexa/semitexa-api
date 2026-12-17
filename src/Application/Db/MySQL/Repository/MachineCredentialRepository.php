@@ -6,6 +6,7 @@ namespace Semitexa\Api\Application\Db\MySQL\Repository;
 
 use Semitexa\Api\Application\Db\MySQL\Model\MachineCredentialResourceModel;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
+use Semitexa\Api\Domain\Contract\MachineCredentialOwnerStoreInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialUsageRecorderInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
@@ -17,7 +18,7 @@ use Semitexa\Orm\Query\Direction;
 use Semitexa\Orm\Repository\DomainRepository;
 
 #[SatisfiesRepositoryContract(of: MachineCredentialRepositoryInterface::class)]
-final class MachineCredentialRepository implements MachineCredentialRepositoryInterface, MachineCredentialUsageRecorderInterface, MachineCredentialFirstUseClaimInterface
+final class MachineCredentialRepository implements MachineCredentialRepositoryInterface, MachineCredentialUsageRecorderInterface, MachineCredentialFirstUseClaimInterface, MachineCredentialOwnerStoreInterface
 {
     #[InjectAsReadonly]
     protected OrmManager $orm;
@@ -76,6 +77,32 @@ final class MachineCredentialRepository implements MachineCredentialRepositoryIn
             'UPDATE api_machine_credentials SET first_used_at = NULL WHERE id = :id',
             ['id' => Uuid7::toBytes($credentialId)],
         );
+    }
+
+    public function findOwnedBy(string $ownerUserId): array
+    {
+        if (trim($ownerUserId) === '') {
+            return [];
+        }
+        /** @var list<MachineCredential> $credentials */
+        $credentials = $this->repository()->query()
+            ->where(MachineCredentialResourceModel::column('ownerUserId'), \Semitexa\Orm\Query\Operator::Equals, $ownerUserId)
+            ->orderBy(MachineCredentialResourceModel::column('createdAt'), Direction::Desc)
+            ->fetchAllAs(MachineCredential::class, $this->orm()->getMapperRegistry());
+
+        return $credentials;
+    }
+
+    public function revokeAllOwnedBy(string $ownerUserId, \DateTimeImmutable $at): int
+    {
+        if (trim($ownerUserId) === '') {
+            return 0;
+        }
+
+        return $this->orm()->getQueryAdapter()->execute(
+            'UPDATE api_machine_credentials SET revoked_at = :at WHERE owner_user_id = :owner AND revoked_at IS NULL',
+            ['at' => $at->format('Y-m-d H:i:s'), 'owner' => $ownerUserId],
+        )->rowCount;
     }
 
     public function findAllActive(?string $tenantId = null): array
