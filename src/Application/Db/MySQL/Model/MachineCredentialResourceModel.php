@@ -7,11 +7,15 @@ namespace Semitexa\Api\Application\Db\MySQL\Model;
 use Semitexa\Orm\Adapter\MySqlType;
 use Semitexa\Orm\Attribute\Column;
 use Semitexa\Orm\Attribute\FromTable;
+use Semitexa\Orm\Attribute\Index;
 use Semitexa\Orm\Attribute\PrimaryKey;
 use Semitexa\Orm\Metadata\HasColumnReferences;
 use Semitexa\Orm\Metadata\HasRelationReferences;
 
 #[FromTable(name: 'api_machine_credentials')]
+// An account's tokens, and its deletion's revoke, read by owner: without it that UPDATE scans
+// and, under repeatable read, locks other accounts' rows (review, api#49).
+#[Index(columns: ['owner_user_id', 'revoked_at'], name: 'idx_api_machine_credentials_owner')]
 final readonly class MachineCredentialResourceModel
 {
     use HasColumnReferences;
