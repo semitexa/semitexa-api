@@ -143,6 +143,7 @@ final class OAuthDiscoveryTest extends TestCase
         $classes = ['GET' => ScopedFixture::class, 'POST' => WriteScopedFixture::class];
         self::assertSame(['mcp:write', 'mcp'], OAuthIssuer::scopesAt('/mcp', static fn (string $path, string $method): ?string => $classes[$method] ?? null));
         self::assertSame(['mcp'], OAuthIssuer::scopesAt('/ping', static fn (string $path, string $method): ?string => $method === 'HEAD' ? ScopedFixture::class : null));
+        self::assertSame(['mcp'], OAuthIssuer::scopesAt('/probe', static fn (string $path, string $method): ?string => $method === 'OPTIONS' ? ScopedFixture::class : null));
     }
 
     /** Review, api#51: a challenge the route already sent stays; ours is added beside it. */
@@ -175,6 +176,24 @@ final class OAuthDiscoveryTest extends TestCase
             self::assertArrayHasKey('Content-Type', $response->getHeaders(), 'the response keeps its own headers');
             self::assertArrayNotHasKey('WWW-Authenticate', $response->getHeaders(), $path);
         }
+    }
+
+    /** Review, api#51: an existing challenge under another case of the name is merged, not doubled. */
+    #[Test]
+    public function an_existing_challenge_is_kept_whatever_the_case_of_its_name(): void
+    {
+        $metadata = new ResolvedRouteMetadata('/mcp', 'mcp', ['POST'], ScopedFixture::class, ResourceResponse::class, null, null, [], [], []);
+        $request = new Request('POST', '/mcp', ['Host' => 'shop.example'], [], [], [], []);
+        $response = HttpResponse::json([], 401)->withHeaders(['www-authenticate' => 'Basic realm="ops"']);
+
+        $headers = (new ExternalApiResponseDecorator())->decorate($response, $request, $metadata)->getHeaders();
+
+        self::assertSame(
+            ['Basic realm="ops"', 'Bearer resource_metadata="https://shop.example/.well-known/oauth-protected-resource/mcp", scope="mcp"'],
+            $headers['www-authenticate'] ?? null,
+        );
+        self::assertArrayHasKey('Content-Type', $headers);
+        self::assertArrayNotHasKey('WWW-Authenticate', $headers, 'one key, not two');
     }
 
     /** @return iterable<string, array{int, class-string, ?string, string}> */
@@ -265,7 +284,7 @@ final class OAuthDiscoveryTest extends TestCase
         self::assertSame(['S256'], $document['code_challenge_methods_supported']);
         self::assertSame(['none'], $document['token_endpoint_auth_methods_supported']);
         self::assertSame('*', $response->getHeaders()['Access-Control-Allow-Origin'] ?? null, 'a browser client reads it cross-site');
-        self::assertSame('private, max-age=300', $response->getHeaders()['Cache-Control'] ?? null, 'no shared cache: the document depends on the tenant');
+        self::assertSame('no-store', $response->getHeaders()['Cache-Control'] ?? null, 'never cached: the document depends on the tenant');
     }
 
     #[Test]

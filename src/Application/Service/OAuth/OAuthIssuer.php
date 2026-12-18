@@ -28,7 +28,7 @@ final class OAuthIssuer
 
     public const AUTHORIZATION_SERVER_PATH = '/.well-known/oauth-authorization-server';
 
-    private const METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE', 'HEAD'];
+    private const METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
     public static function enabled(): bool
     {

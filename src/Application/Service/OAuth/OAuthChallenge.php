@@ -49,7 +49,15 @@ final class OAuthChallenge
 
         // Beside a challenge the route already sent, never over it (review, api#51): a client
         // that authenticates the other way keeps its guidance.
-        return $response->withHeaders(['WWW-Authenticate' => isset($response->getHeaders()['WWW-Authenticate']) ? [$challenge] : $challenge]);
+        // Under the name the route used, whatever its case: two keys would reach the emitter.
+        $name = 'WWW-Authenticate';
+        foreach (array_keys($response->getHeaders()) as $existing) {
+            if (strcasecmp((string) $existing, $name) === 0) {
+                return $response->withHeaders([(string) $existing => [$challenge]]);
+            }
+        }
+
+        return $response->withHeaders([$name => $challenge]);
     }
 
     private static function representable(string $path): bool
