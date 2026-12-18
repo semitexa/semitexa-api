@@ -58,7 +58,8 @@ final class OAuthChallenge
             return false;
         }
         foreach (explode('/', substr($path, 1)) as $segment) {
-            if ($segment === '.' || $segment === '..' || strcasecmp($segment, '%2e') === 0 || strcasecmp($segment, '%2e%2e') === 0) {
+            // Decoded first: `.%2e` and `%2e.` are `..` to a client's URL parser too.
+            if (in_array(rawurldecode($segment), ['.', '..'], true)) {
                 return false;
             }
         }

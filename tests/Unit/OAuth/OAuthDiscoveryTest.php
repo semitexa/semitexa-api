@@ -167,7 +167,7 @@ final class OAuthDiscoveryTest extends TestCase
     {
         $metadata = new ResolvedRouteMetadata('/items/{id}', 'item', ['GET'], ScopedFixture::class, ResourceResponse::class, null, null, [], [], []);
 
-        foreach (['/mcp/', '/a//b', '/items/..', '/items/.', '/items/%2E%2E'] as $path) {
+        foreach (['/mcp/', '/a//b', '/items/..', '/items/.', '/items/%2E%2E', '/items/.%2e', '/items/%2e.', '/items/%2E'] as $path) {
             $request = new Request('GET', $path, ['Host' => 'shop.example'], [], [], [], []);
             $response = (new ExternalApiResponseDecorator())->decorate(HttpResponse::json([], 401), $request, $metadata);
 
