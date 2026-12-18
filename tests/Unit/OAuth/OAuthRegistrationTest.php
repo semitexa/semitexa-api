@@ -136,11 +136,12 @@ final class OAuthRegistrationTest extends TestCase
 
         // Full: the oldest client never used makes room; one in use never does.
         for ($i = $this->clients->countForTenant('default'); $i < OAuthRegisterHandler::MAX_CLIENTS; $i++) {
-            $this->clients->save(new OAuthClient(sprintf('0190b000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-' . (600 - $i) . ' seconds'), $i === 2 ? null : new \DateTimeImmutable()));
+            $this->clients->save(new OAuthClient(sprintf('0190b000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-' . (3000 - $i) . ' seconds'), $i === 2 ? null : new \DateTimeImmutable()));
         }
         self::assertSame(201, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
         self::assertNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000003', 'default'), 'the oldest unused made room');
         self::assertNotNull($this->clients->findForTenant('0190b000-0000-7000-8000-000000000002', 'default'), 'a younger unused one stays');
+
         self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $this->clients->countForTenant('default'));
 
         // A race left it two over: the next registration evicts back below the cap first.
@@ -190,6 +191,22 @@ final class OAuthRegistrationTest extends TestCase
             self::assertGreaterThan(0, $e->getRetryAfter());
         }
         self::assertSame(OAuthRegisterHandler::RATE_LIMITS[0][0], $this->clients->countForTenant('default'));
+    }
+
+    /** Review, api#52: a client registered minutes ago awaits its first use; the cap does not take it. */
+    #[Test]
+    public function a_client_awaiting_its_first_use_is_not_evicted(): void
+    {
+        $fresh = '0190d000-0000-7000-8000-000000000001';
+        $this->clients->save(new OAuthClient($fresh, 'default', null, [self::CLAUDE], new \DateTimeImmutable('-1 minute')));
+        for ($i = 1; $i < OAuthRegisterHandler::MAX_CLIENTS; $i++) {
+            $this->clients->save(new OAuthClient(sprintf('0190e000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-2 hours'), new \DateTimeImmutable()));
+        }
+
+        self::assertSame(503, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
+        self::assertNotNull($this->clients->findForTenant($fresh, 'default'));
+        self::assertFalse($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable('-10 minutes')));
+        self::assertTrue($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable()), 'once old enough it may go');
     }
 
     /** @return iterable<string, array{array<string, mixed>, string}> */

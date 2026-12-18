@@ -28,9 +28,9 @@ use Semitexa\Orm\Application\Service\Uuid7;
  *
  * A site holds at most MAX_CLIENTS. Registering first removes the clients that registered a
  * day ago or more and were never used; at the cap it makes room by removing the oldest client
- * never used. A connector authorizes seconds after it registers, which marks it used, so
- * anonymous registrations can only push out each other (review, api#52). Only a site whose
- * every client is in use refuses.
+ * never used and older than EVICTABLE_AFTER. A connector authorizes seconds after it
+ * registers, which marks it used, so anonymous registrations can only push out each other
+ * (review, api#52). A site with no such client refuses.
  *
  * The count is read, then the client inserted: registrations racing at the cap can pass it
  * by as many as run at once. The cap bounds abandoned rows, not access, and the per-address
@@ -42,6 +42,16 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
     public const MAX_CLIENTS = 500;
 
     public const UNUSED_CLIENT_LIFETIME = '-1 day';
+
+    /**
+     * How long a client waits for its first use before the cap may evict it: a connector
+     * authorizes within seconds, so one registered this recently is not abandoned (review,
+     * api#52).
+     */
+    public const EVICTABLE_AFTER = '-10 minutes';
+
+    /** Evictions one registration may make: a race that passed the cap is bounded by concurrency. */
+    private const EVICTIONS_PER_REQUEST = 10;
 
     /** Registrations per client address: [limit, window in seconds]. */
     public const RATE_LIMITS = [[5, 60], [20, 3600]];
@@ -106,8 +116,10 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
      */
     private function makeRoom(string $tenant): bool
     {
-        for ($over = $this->clients->countForTenant($tenant) - self::MAX_CLIENTS; $over >= 0; $over--) {
-            if (!$this->clients->evictOldestUnusedForTenant($tenant)) {
+        $before = (new \DateTimeImmutable())->modify(self::EVICTABLE_AFTER);
+        // Recounted before each eviction: another registration may have made room meanwhile.
+        for ($evicted = 0; $this->clients->countForTenant($tenant) >= self::MAX_CLIENTS; $evicted++) {
+            if ($evicted === self::EVICTIONS_PER_REQUEST || !$this->clients->evictOldestUnusedForTenant($tenant, $before)) {
                 return false;
             }
         }
