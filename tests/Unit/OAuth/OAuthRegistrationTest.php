@@ -143,6 +143,12 @@ final class OAuthRegistrationTest extends TestCase
         self::assertNotNull($this->clients->findForTenant('0190b000-0000-7000-8000-000000000002', 'default'), 'a younger unused one stays');
         self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $this->clients->countForTenant('default'));
 
+        // A race left it two over: the next registration evicts back below the cap first.
+        $this->clients->save(new OAuthClient('0190c000-0000-7000-8000-000000000001', 'default', null, [self::CLAUDE], new \DateTimeImmutable('-30 minutes')));
+        $this->clients->save(new OAuthClient('0190c000-0000-7000-8000-000000000002', 'default', null, [self::CLAUDE], new \DateTimeImmutable('-20 minutes')));
+        self::assertSame(201, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
+        self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $this->clients->countForTenant('default'), 'the overshoot is taken back');
+
         $this->orm->getAdapter()->execute("UPDATE api_oauth_clients SET last_used_at = '2026-01-01 00:00:00'");
         $full = $this->register(['redirect_uris' => [self::CLAUDE]]);
         self::assertSame(503, $full->getStatusCode());

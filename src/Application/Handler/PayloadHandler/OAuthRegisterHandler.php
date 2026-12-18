@@ -80,7 +80,7 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
         $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
         $now = new \DateTimeImmutable();
         $this->clients->purgeUnusedForTenant($tenant, $now->modify(self::UNUSED_CLIENT_LIFETIME));
-        if ($this->clients->countForTenant($tenant) >= self::MAX_CLIENTS && !$this->clients->evictOldestUnusedForTenant($tenant)) {
+        if (!$this->makeRoom($tenant)) {
             return OAuthMetadataResponse::json($resource, ['error' => 'temporarily_unavailable', 'error_description' => 'This site holds as many clients as it may; try again later.'])
                 ->setStatusCode(503)
                 ->setHeader('Retry-After', '3600');
@@ -98,6 +98,21 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
             'response_types' => ['code'],
             'token_endpoint_auth_method' => 'none',
         ], static fn (mixed $value): bool => $value !== null))->setStatusCode(201);
+    }
+
+    /**
+     * Below the cap, by evicting unused clients as long as it takes: a race that passed the cap
+     * is taken back by the next registration, not carried on (review, api#52).
+     */
+    private function makeRoom(string $tenant): bool
+    {
+        for ($over = $this->clients->countForTenant($tenant) - self::MAX_CLIENTS; $over >= 0; $over--) {
+            if (!$this->clients->evictOldestUnusedForTenant($tenant)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** Every limit holds, or none is spent: a client refused by the hour keeps its minute. */
