@@ -1,0 +1,229 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Tests\Unit\OAuth;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
+use Semitexa\Api\Application\Handler\PayloadHandler\OAuthRegisterHandler;
+use Semitexa\Api\Application\Payload\Request\OAuthRegisterPayload;
+use Semitexa\Api\Application\Service\OAuth\OAuthClientMetadata;
+use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
+use Semitexa\Api\Application\Service\OAuth\OAuthRegistrationError;
+use Semitexa\Api\Domain\Model\OAuthClient;
+use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\Request;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\OrmManager;
+
+/** OAuth dynamic client registration (RFC 7591): public clients, checked redirects, a bounded site (O3). */
+final class OAuthRegistrationTest extends TestCase
+{
+    private const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+
+    /** @var array<string, string|false> */
+    private array $saved = [];
+
+    private OrmManager $orm;
+
+    private OAuthClientRepository $clients;
+
+    protected function setUp(): void
+    {
+        foreach ([OAuthIssuer::ENABLE, 'APP_URL'] as $key) {
+            $this->saved[$key] = getenv($key);
+        }
+        putenv(OAuthIssuer::ENABLE . '=on');
+        putenv('APP_URL=https://shop.example');
+
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+        $this->orm->getAdapter()->execute(
+            'CREATE TABLE api_oauth_clients (
+                id BLOB PRIMARY KEY, tenant_id VARCHAR(64) NOT NULL, client_name VARCHAR(255) NULL,
+                redirect_uris_json TEXT NOT NULL, created_at DATETIME NOT NULL, last_used_at DATETIME NULL
+            )',
+        );
+        $this->clients = new OAuthClientRepository();
+        (new \ReflectionProperty($this->clients, 'orm'))->setValue($this->clients, $this->orm);
+    }
+
+    protected function tearDown(): void
+    {
+        $this->orm->shutdown();
+        foreach ($this->saved as $key => $value) {
+            putenv($value === false ? $key : "{$key}={$value}");
+        }
+    }
+
+    #[Test]
+    public function a_connector_registers_and_is_found_on_this_site_alone(): void
+    {
+        $response = $this->register(['client_name' => 'Claude', 'redirect_uris' => [self::CLAUDE], 'grant_types' => ['authorization_code', 'refresh_token']]);
+
+        self::assertSame(201, $response->getStatusCode());
+        self::assertSame('no-store', $response->getHeaders()['Cache-Control'] ?? null);
+        $body = $this->body($response);
+        self::assertIsString($body['client_id'] ?? null);
+        $clientId = $body['client_id'];
+        unset($body['client_id'], $body['client_id_issued_at']);
+        self::assertSame([
+            'client_name' => 'Claude',
+            'redirect_uris' => [self::CLAUDE],
+            'grant_types' => ['authorization_code', 'refresh_token'],
+            'response_types' => ['code'],
+            'token_endpoint_auth_method' => 'none',
+        ], $body);
+
+        $client = $this->clients->findForTenant($clientId, 'default');
+        self::assertSame([self::CLAUDE], $client?->getRedirectUris());
+        self::assertSame('Claude', $client->getClientName());
+        self::assertTrue($client->isVerified());
+        self::assertNull($this->clients->findForTenant($clientId, 'other-site'), "another site's client id finds nothing");
+        self::assertNull($this->clients->findForTenant('not-a-uuid', 'default'));
+    }
+
+    #[Test]
+    public function a_refused_registration_says_why_in_rfc_7591_terms(): void
+    {
+        $response = $this->register(['redirect_uris' => ['javascript:alert(1)']]);
+
+        self::assertSame(400, $response->getStatusCode());
+        self::assertSame('invalid_redirect_uri', $this->body($response)['error'] ?? null);
+        self::assertSame(0, $this->clients->countForTenant('default'));
+
+        $notJson = $this->register(null, '[1,2]');
+        self::assertSame(['error' => 'invalid_client_metadata', 'error_description' => 'The body is a JSON object.'], $this->body($notJson));
+    }
+
+    #[Test]
+    public function with_the_server_off_or_on_another_host_registration_is_not_there(): void
+    {
+        self::assertSame(404, $this->register(['redirect_uris' => [self::CLAUDE]], host: 'elsewhere.example')->getStatusCode());
+
+        putenv(OAuthIssuer::ENABLE);
+        self::assertSame(404, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
+        self::assertSame(0, $this->clients->countForTenant('default'));
+    }
+
+    #[Test]
+    public function unused_clients_expire_and_a_full_site_refuses_more(): void
+    {
+        $this->clients->save(new OAuthClient('0190a000-0000-7000-8000-000000000001', 'default', null, [self::CLAUDE], new \DateTimeImmutable('-2 days')));
+        $this->clients->save(new OAuthClient('0190a000-0000-7000-8000-000000000002', 'default', null, [self::CLAUDE], new \DateTimeImmutable('-2 days'), new \DateTimeImmutable('-1 hour')));
+        $this->clients->save(new OAuthClient('0190a000-0000-7000-8000-000000000003', 'default', null, [self::CLAUDE], new \DateTimeImmutable('-1 hour')));
+        $this->clients->save(new OAuthClient('0190a000-0000-7000-8000-000000000004', 'other', null, [self::CLAUDE], new \DateTimeImmutable('-2 days')));
+
+        self::assertSame(1, $this->clients->purgeUnusedForTenant('default', new \DateTimeImmutable('-1 day')), 'only the old one never used');
+        self::assertNotNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000002', 'default'), 'used: kept');
+        self::assertNotNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000003', 'default'), 'young: kept');
+        self::assertNotNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000004', 'other'), "another site's: kept");
+
+        for ($i = $this->clients->countForTenant('default'); $i < OAuthRegisterHandler::MAX_CLIENTS; $i++) {
+            $this->clients->save(new OAuthClient(sprintf('0190b000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable()));
+        }
+        $full = $this->register(['redirect_uris' => [self::CLAUDE]]);
+        self::assertSame(503, $full->getStatusCode());
+        self::assertSame('temporarily_unavailable', $this->body($full)['error'] ?? null);
+        self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $this->clients->countForTenant('default'));
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> */
+    public static function refused(): iterable
+    {
+        yield 'no redirect' => [[], 'invalid_redirect_uri'];
+        yield 'empty list' => [['redirect_uris' => []], 'invalid_redirect_uri'];
+        yield 'not a list' => [['redirect_uris' => self::CLAUDE], 'invalid_redirect_uri'];
+        yield 'too many' => [['redirect_uris' => array_map(static fn (int $i): string => self::CLAUDE . '?n=' . $i, range(1, 6))], 'invalid_redirect_uri'];
+        yield 'not a string' => [['redirect_uris' => [42]], 'invalid_redirect_uri'];
+        yield 'javascript' => [['redirect_uris' => ['javascript:alert(1)']], 'invalid_redirect_uri'];
+        yield 'data' => [['redirect_uris' => ['data:text/html,x']], 'invalid_redirect_uri'];
+        yield 'custom scheme' => [['redirect_uris' => ['myapp://callback']], 'invalid_redirect_uri'];
+        yield 'plain http' => [['redirect_uris' => ['http://shop.example/cb']], 'invalid_redirect_uri'];
+        yield 'fragment' => [['redirect_uris' => [self::CLAUDE . '#x']], 'invalid_redirect_uri'];
+        yield 'wildcard' => [['redirect_uris' => ['https://*.example/cb']], 'invalid_redirect_uri'];
+        yield 'credentials' => [['redirect_uris' => ['https://user:pw@claude.ai/cb']], 'invalid_redirect_uri'];
+        yield 'space' => [['redirect_uris' => ['https://claude.ai/a b']], 'invalid_redirect_uri'];
+        yield 'confidential' => [['redirect_uris' => [self::CLAUDE], 'token_endpoint_auth_method' => 'client_secret_basic'], 'invalid_client_metadata'];
+        yield 'implicit' => [['redirect_uris' => [self::CLAUDE], 'response_types' => ['token']], 'invalid_client_metadata'];
+        yield 'client credentials' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['client_credentials']], 'invalid_client_metadata'];
+        yield 'refresh alone' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['refresh_token']], 'invalid_client_metadata'];
+        yield 'name not a string' => [['redirect_uris' => [self::CLAUDE], 'client_name' => ['x']], 'invalid_client_metadata'];
+    }
+
+    /** @param array<string, mixed> $request */
+    #[Test]
+    #[DataProvider('refused')]
+    public function what_a_public_client_may_not_register_is_refused(array $request, string $error): void
+    {
+        try {
+            OAuthClientMetadata::from($request, 'shop.example');
+            self::fail('registered');
+        } catch (OAuthRegistrationError $e) {
+            self::assertSame($error, $e->error);
+        }
+    }
+
+    #[Test]
+    public function a_native_client_registers_a_loopback_redirect(): void
+    {
+        $metadata = OAuthClientMetadata::from(['redirect_uris' => ['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', self::CLAUDE, self::CLAUDE]], 'shop.example');
+
+        self::assertSame(['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', self::CLAUDE], $metadata->redirectUris);
+        self::assertSame(['authorization_code'], $metadata->grantTypes);
+        self::assertNull($metadata->clientName);
+    }
+
+    /** @return iterable<string, array{string, ?string}> */
+    public static function names(): iterable
+    {
+        yield 'plain' => ['Claude', 'Claude'];
+        yield 'control characters go' => ["Chat\u{0007}GPT\u{202E}", 'ChatGPT'];
+        yield 'whitespace folds' => ["  My \n  Agent ", 'My Agent'];
+        yield 'cut to length' => [str_repeat('a', 80), str_repeat('a', OAuthClientMetadata::MAX_NAME_LENGTH)];
+        yield 'url' => ['Visit https://evil.example', null];
+        yield 'domain' => ['shop-support.com', null];
+        yield 'email' => ['admin@shop', null];
+        yield 'this site' => ['Shop Example Official', null];
+        yield 'this site fullwidth' => ["\u{FF53}\u{FF48}\u{FF4F}\u{FF50} assistant", null];
+        yield 'blank' => ["\u{0000} ", null];
+    }
+
+    #[Test]
+    #[DataProvider('names')]
+    public function a_client_name_is_shown_only_when_it_cannot_pass_for_an_address_or_this_site(string $name, ?string $shown): void
+    {
+        self::assertSame($shown, OAuthClientMetadata::from(['redirect_uris' => [self::CLAUDE], 'client_name' => $name], 'shop.example')->clientName);
+    }
+
+    #[Test]
+    public function only_a_client_whose_every_redirect_is_a_known_connector_is_verified(): void
+    {
+        $at = new \DateTimeImmutable();
+        self::assertTrue((new OAuthClient('id', 't', null, OAuthClient::VERIFIED_REDIRECTS, $at))->isVerified());
+        self::assertFalse((new OAuthClient('id', 't', null, [self::CLAUDE, 'https://claude.ai.evil.example/cb'], $at))->isVerified());
+        self::assertFalse((new OAuthClient('id', 't', null, ['http://127.0.0.1/cb'], $at))->isVerified());
+    }
+
+    /** @param array<string, mixed>|null $request */
+    private function register(?array $request, ?string $raw = null, string $host = 'shop.example'): ResourceResponse
+    {
+        $handler = new OAuthRegisterHandler();
+        $content = $raw ?? json_encode($request, JSON_THROW_ON_ERROR);
+        (new \ReflectionProperty($handler, 'request'))->setValue($handler, new Request('POST', '/oauth/register', ['Host' => $host, 'Content-Type' => 'application/json'], [], [], [], [], $content));
+        (new \ReflectionProperty($handler, 'clients'))->setValue($handler, $this->clients);
+
+        return $handler->handle(new OAuthRegisterPayload(), new ResourceResponse());
+    }
+
+    /** @return array<mixed> */
+    private function body(ResourceResponse $response): array
+    {
+        $body = json_decode($response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($body);
+
+        return $body;
+    }
+}

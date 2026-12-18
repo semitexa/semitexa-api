@@ -1,0 +1,21 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Domain\Contract;
+
+use Semitexa\Api\Domain\Model\OAuthClient;
+
+/** The OAuth clients registered on each site. */
+interface OAuthClientRepositoryInterface
+{
+    public function save(OAuthClient $client): void;
+
+    /** A client of this site; another site's client id finds nothing. */
+    public function findForTenant(string $clientId, string $tenantId): ?OAuthClient;
+
+    public function countForTenant(string $tenantId): int;
+
+    /** Removes this site's clients never used and registered before $before; returns how many. */
+    public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int;
+}
