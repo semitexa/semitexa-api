@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Application\Service\OAuth;
 
+use Semitexa\Api\Application\Payload\Request\OAuthProtectedResourcePayload;
 use Semitexa\Core\Discovery\ResolvedRouteMetadata;
 use Semitexa\Core\HttpResponse;
 use Semitexa\Core\Request;
@@ -32,14 +33,36 @@ final class OAuthChallenge
 
         // The path the client asked for, not the route's template (review, api#51): a
         // client follows this URL, and `/items/{id}` routes nowhere; `/items/42` does.
+        // Only a path the document route takes back as it is (review, api#51): a trailing
+        // slash, an empty or a dot segment would name a URL that answers 404, or another
+        // resource. Such a request gets the plain 401; the client calls the canonical URL.
+        $path = $request->getPath();
+        if ($path !== '/' && !self::representable($path)) {
+            return $response;
+        }
+
         $challenge = sprintf(
             'Bearer resource_metadata="%s", scope="%s"',
-            OAuthIssuer::protectedResourceMetadataUrl($issuer, $request->getPath()),
+            OAuthIssuer::protectedResourceMetadataUrl($issuer, $path),
             implode(' ', $scopes),
         );
 
         // Beside a challenge the route already sent, never over it (review, api#51): a client
         // that authenticates the other way keeps its guidance.
         return $response->withHeaders(['WWW-Authenticate' => isset($response->getHeaders()['WWW-Authenticate']) ? [$challenge] : $challenge]);
+    }
+
+    private static function representable(string $path): bool
+    {
+        if (preg_match('#^/' . OAuthProtectedResourcePayload::PATH . '$#', $path) !== 1) {
+            return false;
+        }
+        foreach (explode('/', substr($path, 1)) as $segment) {
+            if ($segment === '.' || $segment === '..' || strcasecmp($segment, '%2e') === 0 || strcasecmp($segment, '%2e%2e') === 0) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

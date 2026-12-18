@@ -161,6 +161,22 @@ final class OAuthDiscoveryTest extends TestCase
         );
     }
 
+    /** Review, api#51: a path the document route cannot take back gets the plain 401. */
+    #[Test]
+    public function an_unrepresentable_path_gets_no_discovery_challenge(): void
+    {
+        $metadata = new ResolvedRouteMetadata('/items/{id}', 'item', ['GET'], ScopedFixture::class, ResourceResponse::class, null, null, [], [], []);
+
+        foreach (['/mcp/', '/a//b', '/items/..', '/items/.', '/items/%2E%2E'] as $path) {
+            $request = new Request('GET', $path, ['Host' => 'shop.example'], [], [], [], []);
+            $response = (new ExternalApiResponseDecorator())->decorate(HttpResponse::json([], 401), $request, $metadata);
+
+            self::assertSame(401, $response->getStatusCode(), $path);
+            self::assertArrayHasKey('Content-Type', $response->getHeaders(), 'the response keeps its own headers');
+            self::assertArrayNotHasKey('WWW-Authenticate', $response->getHeaders(), $path);
+        }
+    }
+
     /** @return iterable<string, array{int, class-string, ?string, string}> */
     public static function noChallenge(): iterable
     {
