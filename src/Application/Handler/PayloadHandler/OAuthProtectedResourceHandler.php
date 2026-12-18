@@ -26,9 +26,13 @@ final class OAuthProtectedResourceHandler implements TypedHandlerInterface
 
     public function handle(OAuthProtectedResourcePayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        $issuer = OAuthIssuer::for($this->request);
-        $path = '/' . $payload->getResource();
-        $routes = $this->routes;
+        return self::document($this->request, $this->routes, '/' . $payload->getResource(), $resource);
+    }
+
+    /** The document for the resource at $path; shared with the root route's handler. */
+    public static function document(Request $request, RouteRegistry $routes, string $path, ResourceResponse $resource): ResourceResponse
+    {
+        $issuer = OAuthIssuer::for($request);
         $scopes = $issuer === null ? null : OAuthIssuer::scopesAt(
             $path,
             static fn (string $at, string $method): ?string => $routes->findRouteTyped($at, $method)?->requestClass,

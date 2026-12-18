@@ -30,9 +30,11 @@ final class OAuthChallenge
             return $response;
         }
 
+        // The path the client asked for, not the route's template (review, api#51): a
+        // client follows this URL, and `/items/{id}` routes nowhere; `/items/42` does.
         return $response->withHeaders(['WWW-Authenticate' => sprintf(
             'Bearer resource_metadata="%s", scope="%s"',
-            OAuthIssuer::protectedResourceMetadataUrl($issuer, $metadata->path),
+            OAuthIssuer::protectedResourceMetadataUrl($issuer, $request->getPath()),
             implode(' ', $scopes),
         )]);
     }

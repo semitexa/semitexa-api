@@ -8,11 +8,15 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Handler\PayloadHandler\OAuthAuthorizationServerHandler;
+use Semitexa\Api\Application\Handler\PayloadHandler\OAuthProtectedResourceHandler;
+use Semitexa\Api\Application\Handler\PayloadHandler\OAuthProtectedRootResourceHandler;
 use Semitexa\Api\Application\Payload\Request\OAuthAuthorizationServerPayload;
+use Semitexa\Api\Application\Payload\Request\OAuthProtectedRootResourcePayload;
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Pipeline\ExternalApiResponseDecorator;
 use Semitexa\Core\Discovery\ResolvedRouteMetadata;
+use Semitexa\Core\Discovery\RouteRegistry;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\HttpResponse;
 use Semitexa\Core\Request;
@@ -52,6 +56,49 @@ final class OAuthDiscoveryTest extends TestCase
             'Bearer resource_metadata="https://shop.example/.well-known/oauth-protected-resource/mcp", scope="mcp"',
             $response->getHeaders()['WWW-Authenticate'] ?? null,
         );
+    }
+
+    /** Review, api#51: the client follows the URL, so it names the path asked for, not the template. */
+    #[Test]
+    public function the_challenge_names_the_path_that_was_asked_for(): void
+    {
+        $metadata = new ResolvedRouteMetadata('/items/{id}', 'item', ['PUT'], ScopedFixture::class, ResourceResponse::class, null, null, [], [], []);
+        $request = new Request('PUT', '/items/42?x=1', ['Host' => 'shop.example'], [], [], [], []);
+
+        $response = (new ExternalApiResponseDecorator())->decorate(HttpResponse::json([], 401), $request, $metadata);
+
+        self::assertSame(
+            'Bearer resource_metadata="https://shop.example/.well-known/oauth-protected-resource/items/42", scope="mcp"',
+            $response->getHeaders()['WWW-Authenticate'] ?? null,
+        );
+    }
+
+    /** Review, api#51: the document the challenge names is found for every method, and at the root. */
+    #[Test]
+    public function the_resource_document_is_found_for_any_method_and_at_the_root(): void
+    {
+        $routes = new RouteRegistry();
+        $routes->register(['path' => '/items/{id}', 'methods' => ['PUT'], 'name' => 'item', 'class' => ScopedFixture::class]);
+        $routes->register(['path' => '/', 'methods' => ['DELETE'], 'name' => 'root', 'class' => ScopedFixture::class]);
+        $routes->register(['path' => '/open', 'methods' => ['GET'], 'name' => 'open', 'class' => UnscopedFixture::class]);
+        $request = $this->request('shop.example');
+
+        $item = OAuthProtectedResourceHandler::document($request, $routes, '/items/42', new ResourceResponse());
+        self::assertSame(200, $item->getStatusCode());
+        $itemBody = json_decode($item->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($itemBody);
+        self::assertSame('https://shop.example/items/42', $itemBody['resource'] ?? null);
+
+        $root = new OAuthProtectedRootResourceHandler();
+        (new \ReflectionProperty($root, 'request'))->setValue($root, $request);
+        (new \ReflectionProperty($root, 'routes'))->setValue($root, $routes);
+        $document = $root->handle(new OAuthProtectedRootResourcePayload(), new ResourceResponse());
+        self::assertSame(200, $document->getStatusCode());
+        $documentBody = json_decode($document->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($documentBody);
+        self::assertSame('https://shop.example/', $documentBody['resource'] ?? null);
+
+        self::assertSame(404, OAuthProtectedResourceHandler::document($request, $routes, '/open', new ResourceResponse())->getStatusCode());
     }
 
     /** @return iterable<string, array{int, class-string, ?string, string}> */
@@ -158,7 +205,9 @@ final class OAuthDiscoveryTest extends TestCase
         $metadata = new ResolvedRouteMetadata('/mcp', 'mcp', ['POST'], $class, ResourceResponse::class, null, null, [], [], []);
         $response = HttpResponse::json(['error' => 'x'], $status);
 
-        return (new ExternalApiResponseDecorator())->decorate($response, $this->request($host), $metadata);
+        $request = new Request('POST', '/mcp', ['Host' => $host], [], [], [], []);
+
+        return (new ExternalApiResponseDecorator())->decorate($response, $request, $metadata);
     }
 
     private function serverMetadata(string $host): ResourceResponse

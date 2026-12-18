@@ -28,6 +28,8 @@ final class OAuthIssuer
 
     public const AUTHORIZATION_SERVER_PATH = '/.well-known/oauth-authorization-server';
 
+    private const METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE'];
+
     public static function enabled(): bool
     {
         return strtolower(trim((string) Environment::getEnvValue(self::ENABLE, ''))) === 'on';
@@ -78,7 +80,9 @@ final class OAuthIssuer
      */
     public static function scopesAt(string $path, callable $requestClassAt): ?array
     {
-        foreach (['POST', 'GET'] as $method) {
+        // Every method a challenge can come from, not only POST and GET (review, api#51):
+        // a PUT-only resource whose 401 names this document must find it.
+        foreach (self::METHODS as $method) {
             $class = $requestClassAt($path, $method);
             if ($class === null || !class_exists($class)) {
                 continue;
