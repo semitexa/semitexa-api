@@ -26,7 +26,11 @@ final class OAuthProtectedResourceHandler implements TypedHandlerInterface
 
     public function handle(OAuthProtectedResourcePayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        return self::document($this->request, $this->routes, '/' . $payload->getResource(), $resource);
+        // The raw suffix of the request path, not the hydrated parameter (review, api#51): the
+        // hydrator decodes it, and `/items/a%2Fb` would be looked up as `/items/a/b`.
+        $path = substr($this->request->getPath(), strlen(OAuthIssuer::PROTECTED_RESOURCE_PATH));
+
+        return self::document($this->request, $this->routes, $path === '' ? '/' : $path, $resource);
     }
 
     /** The document for the resource at $path; shared with the root route's handler. */

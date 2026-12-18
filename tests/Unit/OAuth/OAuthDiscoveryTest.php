@@ -116,6 +116,26 @@ final class OAuthDiscoveryTest extends TestCase
         self::assertSame(0, preg_match($regex, '/.well-known/oauth-protected-resource/a//b'), 'no empty segment');
     }
 
+    /** Review, api#51: an encoded slash survives from the challenge to the document. */
+    #[Test]
+    public function an_encoded_path_reaches_the_document_as_it_was_challenged(): void
+    {
+        $routes = new RouteRegistry();
+        $routes->register(['path' => '/items/{id}', 'methods' => ['GET'], 'name' => 'item', 'class' => ScopedFixture::class]);
+        $handler = new OAuthProtectedResourceHandler();
+        (new \ReflectionProperty($handler, 'request'))->setValue($handler, new Request('GET', '/.well-known/oauth-protected-resource/items/a%2Fb', ['Host' => 'shop.example'], [], [], [], []));
+        (new \ReflectionProperty($handler, 'routes'))->setValue($handler, $routes);
+        $payload = new OAuthProtectedResourcePayload();
+        $payload->setResource('items/a/b'); // what the hydrator hands over: decoded
+
+        $response = $handler->handle($payload, new ResourceResponse());
+
+        self::assertSame(200, $response->getStatusCode());
+        $body = json_decode($response->getContent(), true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($body);
+        self::assertSame('https://shop.example/items/a%2Fb', $body['resource'] ?? null);
+    }
+
     /** @return iterable<string, array{int, class-string, ?string, string}> */
     public static function noChallenge(): iterable
     {
