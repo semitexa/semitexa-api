@@ -118,13 +118,24 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
     {
         $before = (new \DateTimeImmutable())->modify(self::EVICTABLE_AFTER);
         // Recounted before each eviction: another registration may have made room meanwhile.
-        for ($evicted = 0; $this->clients->countForTenant($tenant) >= self::MAX_CLIENTS; $evicted++) {
-            if ($evicted === self::EVICTIONS_PER_REQUEST || !$this->clients->evictOldestUnusedForTenant($tenant, $before)) {
+        // An eviction that found nothing is followed by one more count: the row it chose may have
+        // gone to another registration that freed the room (review, api#52).
+        for ($evicted = 0; !$this->hasRoom($tenant); $evicted++) {
+            if ($evicted === self::EVICTIONS_PER_REQUEST) {
                 return false;
+            }
+            if (!$this->clients->evictOldestUnusedForTenant($tenant, $before)) {
+                return $this->hasRoom($tenant);
             }
         }
 
         return true;
+    }
+
+    /** Asked afresh on every call: other registrations change the count between two. */
+    private function hasRoom(string $tenant): bool
+    {
+        return $this->clients->countForTenant($tenant) < self::MAX_CLIENTS;
     }
 
     /** Every limit holds, or none is spent: a client refused by the hour keeps its minute. */

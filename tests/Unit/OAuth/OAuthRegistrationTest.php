@@ -13,6 +13,7 @@ use Semitexa\Api\Application\Payload\Request\OAuthRegisterPayload;
 use Semitexa\Api\Application\Service\OAuth\OAuthClientMetadata;
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
 use Semitexa\Api\Application\Service\OAuth\OAuthRegistrationError;
+use Semitexa\Api\Domain\Contract\OAuthClientRepositoryInterface;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Core\Exception\RateLimitException;
 use Semitexa\Core\Http\Response\ResourceResponse;
@@ -33,7 +34,7 @@ final class OAuthRegistrationTest extends TestCase
 
     private OrmManager $orm;
 
-    private OAuthClientRepository $clients;
+    private OAuthClientRepositoryInterface $clients;
 
     private RateLimiter $limiter;
 
@@ -207,6 +208,42 @@ final class OAuthRegistrationTest extends TestCase
         self::assertNotNull($this->clients->findForTenant($fresh, 'default'));
         self::assertFalse($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable('-10 minutes')));
         self::assertTrue($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable()), 'once old enough it may go');
+    }
+
+    /** Review, api#52: an eviction that lost its row to a registration that freed the room is recounted, not refused. */
+    #[Test]
+    public function an_eviction_lost_to_another_registration_is_recounted(): void
+    {
+        for ($i = 0; $i < OAuthRegisterHandler::MAX_CLIENTS; $i++) {
+            $this->clients->save(new OAuthClient(sprintf('0190f000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-2 hours'), new \DateTimeImmutable()));
+        }
+        $real = $this->clients;
+        // Another registration takes the one client this one chose and frees its slot first.
+        $racing = new class ($real, $this->orm) implements OAuthClientRepositoryInterface {
+            public function __construct(private readonly OAuthClientRepositoryInterface $real, private readonly OrmManager $orm) {}
+
+            public function save(OAuthClient $client): void { $this->real->save($client); }
+
+            public function findForTenant(string $clientId, string $tenantId): ?OAuthClient { return $this->real->findForTenant($clientId, $tenantId); }
+
+            public function countForTenant(string $tenantId): int { return $this->real->countForTenant($tenantId); }
+
+            public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int { return $this->real->purgeUnusedForTenant($tenantId, $before); }
+
+            public function evictOldestUnusedForTenant(string $tenantId, \DateTimeImmutable $before): bool
+            {
+                $this->orm->getAdapter()->execute('DELETE FROM api_oauth_clients WHERE id IN (SELECT id FROM api_oauth_clients ORDER BY created_at ASC LIMIT 1)');
+
+                return false;
+            }
+        };
+        $this->clients = $racing;
+        try {
+            self::assertSame(201, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
+        } finally {
+            $this->clients = $real;
+        }
+        self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $real->countForTenant('default'));
     }
 
     /** @return iterable<string, array{array<string, mixed>, string}> */
