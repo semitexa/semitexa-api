@@ -11,12 +11,14 @@ use Semitexa\Api\Application\Handler\PayloadHandler\OAuthAuthorizationServerHand
 use Semitexa\Api\Application\Handler\PayloadHandler\OAuthProtectedResourceHandler;
 use Semitexa\Api\Application\Handler\PayloadHandler\OAuthProtectedRootResourceHandler;
 use Semitexa\Api\Application\Payload\Request\OAuthAuthorizationServerPayload;
+use Semitexa\Api\Application\Payload\Request\OAuthProtectedResourcePayload;
 use Semitexa\Api\Application\Payload\Request\OAuthProtectedRootResourcePayload;
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Pipeline\ExternalApiResponseDecorator;
 use Semitexa\Core\Discovery\ResolvedRouteMetadata;
 use Semitexa\Core\Discovery\RouteRegistry;
+use Semitexa\Core\Http\RoutePathPattern;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\HttpResponse;
 use Semitexa\Core\Request;
@@ -99,6 +101,19 @@ final class OAuthDiscoveryTest extends TestCase
         self::assertSame('https://shop.example/', $documentBody['resource'] ?? null);
 
         self::assertSame(404, OAuthProtectedResourceHandler::document($request, $routes, '/open', new ResourceResponse())->getStatusCode());
+    }
+
+    /** Review, api#51: every concrete path a challenge can name routes to the document. */
+    #[Test]
+    public function the_document_route_takes_every_path_a_challenge_names(): void
+    {
+        $regex = RoutePathPattern::compile('/.well-known/oauth-protected-resource/{resource}', ['resource' => OAuthProtectedResourcePayload::PATH])['regex'];
+
+        foreach (['/mcp', '/items/42', '/items/a:b', '/items/caf%C3%A9', '/a/b@c/d=e'] as $path) {
+            self::assertSame(1, preg_match($regex, '/.well-known/oauth-protected-resource' . $path), $path);
+        }
+        self::assertSame(0, preg_match($regex, '/.well-known/oauth-protected-resource/'), 'an empty tail is the root route');
+        self::assertSame(0, preg_match($regex, '/.well-known/oauth-protected-resource/a//b'), 'no empty segment');
     }
 
     /** @return iterable<string, array{int, class-string, ?string, string}> */
