@@ -61,8 +61,11 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         $adapter = $this->orm()->getQueryAdapter();
         // Read, then removed by id and only if still unused: MySQL refuses a DELETE that
         // selects from its own table, and a client used meanwhile must stay. A row another
-        // registration removed first is not the end: the next oldest is tried (review, api#52).
-        for ($attempt = 0; $attempt < 3; $attempt++) {
+        // registration removed or used first is not the end: the next oldest is tried, until one
+        // goes or none is left, so false always means "none eligible" (review, api#52). This
+        // ends: $before is fixed, so no row joins the eligible set while it runs, and every lost
+        // attempt is a row that left it for good.
+        while (true) {
             $row = $adapter->execute(
                 'SELECT id FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before ORDER BY created_at ASC LIMIT 1',
                 ['tenant' => $tenantId, 'before' => $before->format('Y-m-d H:i:s')],
@@ -74,8 +77,6 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
                 return true;
             }
         }
-
-        return false;
     }
 
     private function repository(): DomainRepository

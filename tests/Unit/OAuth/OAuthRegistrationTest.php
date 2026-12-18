@@ -210,6 +210,27 @@ final class OAuthRegistrationTest extends TestCase
         self::assertTrue($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable()), 'once old enough it may go');
     }
 
+    /** Review, api#52: however many rows other requests take first, eviction goes on while one is eligible. */
+    #[Test]
+    public function eviction_keeps_trying_while_a_client_is_eligible(): void
+    {
+        for ($i = 0; $i < 6; $i++) {
+            $this->clients->save(new OAuthClient(sprintf('0190a000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-' . (6 - $i) . ' hours')));
+        }
+        $db = $this->orm->getAdapter();
+        // Each of the first four deletes loses its row: another request used it just before.
+        $db->execute('CREATE TABLE lost (n INTEGER NOT NULL)');
+        $db->execute('INSERT INTO lost (n) VALUES (0)');
+        $db->execute("CREATE TRIGGER lose BEFORE DELETE ON api_oauth_clients WHEN (SELECT n FROM lost) < 4 BEGIN UPDATE lost SET n = n + 1; UPDATE api_oauth_clients SET last_used_at = '2026-01-01 00:00:00' WHERE id = OLD.id; SELECT RAISE(IGNORE); END");
+
+        self::assertTrue($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable('-10 minutes')));
+        self::assertSame(5, $this->clients->countForTenant('default'), 'the fifth oldest went; the four used ones stayed');
+        self::assertNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000004', 'default'));
+        self::assertTrue($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable('-10 minutes')), 'the last unused one');
+        self::assertFalse($this->clients->evictOldestUnusedForTenant('default', new \DateTimeImmutable('-10 minutes')), 'false means none is eligible');
+        self::assertSame(4, $this->clients->countForTenant('default'));
+    }
+
     /** Review, api#52: an eviction that lost its row to a registration that freed the room is recounted, not refused. */
     #[Test]
     public function an_eviction_lost_to_another_registration_is_recounted(): void
