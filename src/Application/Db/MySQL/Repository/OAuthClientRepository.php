@@ -1,0 +1,91 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Application\Db\MySQL\Repository;
+
+use Semitexa\Api\Application\Db\MySQL\Model\OAuthClientResourceModel;
+use Semitexa\Api\Domain\Contract\OAuthClientRepositoryInterface;
+use Semitexa\Api\Domain\Model\OAuthClient;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
+use Semitexa\Orm\OrmManager;
+use Semitexa\Orm\Repository\DomainRepository;
+
+#[SatisfiesRepositoryContract(of: OAuthClientRepositoryInterface::class)]
+final class OAuthClientRepository implements OAuthClientRepositoryInterface
+{
+    #[InjectAsReadonly]
+    protected OrmManager $orm;
+
+    private ?DomainRepository $repository = null;
+
+    public function save(OAuthClient $client): void
+    {
+        $this->repository()->insert($client);
+    }
+
+    public function findForTenant(string $clientId, string $tenantId): ?OAuthClient
+    {
+        // A client id is the client's word: anything but a canonical UUID finds nothing.
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $clientId) !== 1) {
+            return null;
+        }
+        $client = $this->repository()->findById($clientId);
+
+        return $client instanceof OAuthClient && $client->getTenantId() === $tenantId ? $client : null;
+    }
+
+    public function countForTenant(string $tenantId): int
+    {
+        $row = $this->orm()->getQueryAdapter()->execute(
+            'SELECT COUNT(*) AS n FROM api_oauth_clients WHERE tenant_id = :tenant',
+            ['tenant' => $tenantId],
+        )->fetchOne();
+
+        $count = $row['n'] ?? 0;
+
+        return is_numeric($count) ? (int) $count : 0;
+    }
+
+    public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int
+    {
+        return $this->orm()->getQueryAdapter()->execute(
+            'DELETE FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before',
+            ['tenant' => $tenantId, 'before' => $before->format('Y-m-d H:i:s')],
+        )->rowCount;
+    }
+
+    public function evictOldestUnusedForTenant(string $tenantId, \DateTimeImmutable $before): bool
+    {
+        $adapter = $this->orm()->getQueryAdapter();
+        // Read, then removed by id and only if still unused: MySQL refuses a DELETE that
+        // selects from its own table, and a client used meanwhile must stay. A row another
+        // registration removed or used first is not the end: the next oldest is tried, until one
+        // goes or none is left, so false always means "none eligible" (review, api#52). This
+        // ends: $before is fixed, so no row joins the eligible set while it runs, and every lost
+        // attempt is a row that left it for good.
+        while (true) {
+            $row = $adapter->execute(
+                'SELECT id FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before ORDER BY created_at ASC LIMIT 1',
+                ['tenant' => $tenantId, 'before' => $before->format('Y-m-d H:i:s')],
+            )->fetchOne();
+            if (!is_array($row) || !isset($row['id'])) {
+                return false;
+            }
+            if ($adapter->execute('DELETE FROM api_oauth_clients WHERE id = :id AND last_used_at IS NULL', ['id' => $row['id']])->rowCount === 1) {
+                return true;
+            }
+        }
+    }
+
+    private function repository(): DomainRepository
+    {
+        return $this->repository ??= $this->orm()->repository(OAuthClientResourceModel::class, OAuthClient::class);
+    }
+
+    private function orm(): OrmManager
+    {
+        return $this->orm ?? throw new \RuntimeException('OrmManager not injected into ' . self::class . '.');
+    }
+}
