@@ -56,6 +56,25 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         )->rowCount;
     }
 
+    public function evictOldestUnusedForTenant(string $tenantId): bool
+    {
+        $adapter = $this->orm()->getQueryAdapter();
+        // Read, then removed by id and only if still unused: MySQL refuses a DELETE that
+        // selects from its own table, and a client used meanwhile must stay.
+        $row = $adapter->execute(
+            'SELECT id FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL ORDER BY created_at ASC LIMIT 1',
+            ['tenant' => $tenantId],
+        )->fetchOne();
+        if (!is_array($row) || !isset($row['id'])) {
+            return false;
+        }
+
+        return $adapter->execute(
+            'DELETE FROM api_oauth_clients WHERE id = :id AND last_used_at IS NULL',
+            ['id' => $row['id']],
+        )->rowCount === 1;
+    }
+
     private function repository(): DomainRepository
     {
         return $this->repository ??= $this->orm()->repository(OAuthClientResourceModel::class, OAuthClient::class);

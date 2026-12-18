@@ -18,4 +18,7 @@ interface OAuthClientRepositoryInterface
 
     /** Removes this site's clients never used and registered before $before; returns how many. */
     public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int;
+
+    /** Removes this site's oldest client never used; false when every client is in use. */
+    public function evictOldestUnusedForTenant(string $tenantId): bool;
 }

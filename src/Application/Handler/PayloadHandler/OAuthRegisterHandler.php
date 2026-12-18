@@ -26,9 +26,11 @@ use Semitexa\Orm\Application\Service\Uuid7;
 /**
  * Registers a public OAuth client on this site (RFC 7591).
  *
- * A site holds at most MAX_CLIENTS; registering first removes the clients that registered a
- * day ago or more and were never used, so abandoned registrations do not fill it. Past that
- * the request is refused until some expire.
+ * A site holds at most MAX_CLIENTS. Registering first removes the clients that registered a
+ * day ago or more and were never used; at the cap it makes room by removing the oldest client
+ * never used. A connector authorizes seconds after it registers, which marks it used, so
+ * anonymous registrations can only push out each other (review, api#52). Only a site whose
+ * every client is in use refuses.
  *
  * The count is read, then the client inserted: registrations racing at the cap can pass it
  * by as many as run at once. The cap bounds abandoned rows, not access, and the per-address
@@ -78,7 +80,7 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
         $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
         $now = new \DateTimeImmutable();
         $this->clients->purgeUnusedForTenant($tenant, $now->modify(self::UNUSED_CLIENT_LIFETIME));
-        if ($this->clients->countForTenant($tenant) >= self::MAX_CLIENTS) {
+        if ($this->clients->countForTenant($tenant) >= self::MAX_CLIENTS && !$this->clients->evictOldestUnusedForTenant($tenant)) {
             return OAuthMetadataResponse::json($resource, ['error' => 'temporarily_unavailable', 'error_description' => 'This site holds as many clients as it may; try again later.'])
                 ->setStatusCode(503)
                 ->setHeader('Retry-After', '3600');
@@ -92,7 +94,7 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
             'client_id_issued_at' => $now->getTimestamp(),
             'client_name' => $client->getClientName(),
             'redirect_uris' => $client->getRedirectUris(),
-            'grant_types' => $metadata->grantTypes,
+            'grant_types' => OAuthClientMetadata::REGISTERED_GRANT_TYPES,
             'response_types' => ['code'],
             'token_endpoint_auth_method' => 'none',
         ], static fn (mixed $value): bool => $value !== null))->setStatusCode(201);

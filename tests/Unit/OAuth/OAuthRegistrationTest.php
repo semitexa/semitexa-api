@@ -73,7 +73,8 @@ final class OAuthRegistrationTest extends TestCase
     #[Test]
     public function a_connector_registers_and_is_found_on_this_site_alone(): void
     {
-        $response = $this->register(['client_name' => 'Claude', 'redirect_uris' => [self::CLAUDE], 'grant_types' => ['authorization_code', 'refresh_token']]);
+        // Asked for authorization_code alone: registered with the server's grant set all the same.
+        $response = $this->register(['client_name' => 'Claude', 'redirect_uris' => [self::CLAUDE], 'grant_types' => ['authorization_code']]);
 
         self::assertSame(201, $response->getStatusCode());
         self::assertSame('no-store', $response->getHeaders()['Cache-Control'] ?? null);
@@ -84,7 +85,7 @@ final class OAuthRegistrationTest extends TestCase
         self::assertSame([
             'client_name' => 'Claude',
             'redirect_uris' => [self::CLAUDE],
-            'grant_types' => ['authorization_code', 'refresh_token'],
+            'grant_types' => OAuthClientMetadata::REGISTERED_GRANT_TYPES,
             'response_types' => ['code'],
             'token_endpoint_auth_method' => 'none',
         ], $body);
@@ -133,9 +134,16 @@ final class OAuthRegistrationTest extends TestCase
         self::assertNotNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000003', 'default'), 'young: kept');
         self::assertNotNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000004', 'other'), "another site's: kept");
 
+        // Full: the oldest client never used makes room; one in use never does.
         for ($i = $this->clients->countForTenant('default'); $i < OAuthRegisterHandler::MAX_CLIENTS; $i++) {
-            $this->clients->save(new OAuthClient(sprintf('0190b000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable()));
+            $this->clients->save(new OAuthClient(sprintf('0190b000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-' . (600 - $i) . ' seconds'), $i === 2 ? null : new \DateTimeImmutable()));
         }
+        self::assertSame(201, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
+        self::assertNull($this->clients->findForTenant('0190a000-0000-7000-8000-000000000003', 'default'), 'the oldest unused made room');
+        self::assertNotNull($this->clients->findForTenant('0190b000-0000-7000-8000-000000000002', 'default'), 'a younger unused one stays');
+        self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $this->clients->countForTenant('default'));
+
+        $this->orm->getAdapter()->execute("UPDATE api_oauth_clients SET last_used_at = '2026-01-01 00:00:00'");
         $full = $this->register(['redirect_uris' => [self::CLAUDE]]);
         self::assertSame(503, $full->getStatusCode());
         self::assertSame('temporarily_unavailable', $this->body($full)['error'] ?? null);
@@ -197,6 +205,7 @@ final class OAuthRegistrationTest extends TestCase
         yield 'confidential' => [['redirect_uris' => [self::CLAUDE], 'token_endpoint_auth_method' => 'client_secret_basic'], 'invalid_client_metadata'];
         yield 'implicit' => [['redirect_uris' => [self::CLAUDE], 'response_types' => ['token']], 'invalid_client_metadata'];
         yield 'client credentials' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['client_credentials']], 'invalid_client_metadata'];
+        yield 'grant not a string' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['authorization_code', []]], 'invalid_client_metadata'];
         yield 'refresh alone' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['refresh_token']], 'invalid_client_metadata'];
         yield 'bracketed text' => [['redirect_uris' => ['https://[not-an-ip]/cb']], 'invalid_redirect_uri'];
         yield 'bad host' => [['redirect_uris' => ['https://claude..ai/cb']], 'invalid_redirect_uri'];
@@ -222,7 +231,6 @@ final class OAuthRegistrationTest extends TestCase
         $metadata = OAuthClientMetadata::from(['redirect_uris' => ['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]/cb', 'https://[2001:db8::1]/cb']], 'shop.example');
 
         self::assertSame(['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]/cb'], $metadata->redirectUris, 'a repeat is kept once');
-        self::assertSame(['authorization_code'], $metadata->grantTypes);
         self::assertNull($metadata->clientName);
     }
 

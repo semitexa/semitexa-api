@@ -27,13 +27,18 @@ final readonly class OAuthClientMetadata
     private const GRANT_TYPES = ['authorization_code', 'refresh_token'];
 
     /**
+     * What every client is registered with, whatever it asked for within GRANT_TYPES: the
+     * choice is the server's to make (RFC 7591 §3.2.1), so no later step has to remember a
+     * per-client one (review, api#52).
+     */
+    public const REGISTERED_GRANT_TYPES = self::GRANT_TYPES;
+
+    /**
      * @param non-empty-list<string> $redirectUris
-     * @param non-empty-list<string> $grantTypes
      */
     private function __construct(
         public array $redirectUris,
         public ?string $clientName,
-        public array $grantTypes,
     ) {}
 
     /**
@@ -53,13 +58,10 @@ final readonly class OAuthClientMetadata
         }
         $grantTypes = $request['grant_types'] ?? ['authorization_code'];
         if (!is_array($grantTypes) || !array_is_list($grantTypes) || !in_array('authorization_code', $grantTypes, true)
-            || array_diff($grantTypes, self::GRANT_TYPES) !== []) {
+            || array_filter($grantTypes, static fn (mixed $grant): bool => !in_array($grant, self::GRANT_TYPES, true)) !== []) {
             throw OAuthRegistrationError::metadata('grant_types must hold "authorization_code" and may add "refresh_token", nothing else.');
         }
-        /** @var non-empty-list<string> $grantTypes */
-        $grantTypes = array_values(array_unique($grantTypes));
-
-        return new self(self::redirectUris($request['redirect_uris'] ?? null), self::clientName($request['client_name'] ?? null, $siteHost), $grantTypes);
+        return new self(self::redirectUris($request['redirect_uris'] ?? null), self::clientName($request['client_name'] ?? null, $siteHost));
     }
 
     /** @return non-empty-list<string> */
