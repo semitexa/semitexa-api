@@ -28,7 +28,7 @@ final class OAuthIssuer
 
     public const AUTHORIZATION_SERVER_PATH = '/.well-known/oauth-authorization-server';
 
-    private const METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE'];
+    private const METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE', 'HEAD'];
 
     public static function enabled(): bool
     {
@@ -80,8 +80,10 @@ final class OAuthIssuer
      */
     public static function scopesAt(string $path, callable $requestClassAt): ?array
     {
-        // Every method a challenge can come from, not only POST and GET (review, api#51):
-        // a PUT-only resource whose 401 names this document must find it.
+        // Every method a challenge can come from (review, api#51): a PUT- or HEAD-only resource
+        // whose 401 names this document must find it, and the document lists the scopes of
+        // every operation at the path, not of the first one found.
+        $scopes = [];
         foreach (self::METHODS as $method) {
             $class = $requestClassAt($path, $method);
             if ($class === null || !class_exists($class)) {
@@ -90,12 +92,13 @@ final class OAuthIssuer
             for ($ref = new \ReflectionClass($class); $ref !== false; $ref = $ref->getParentClass()) {
                 $attributes = $ref->getAttributes(RequiresScope::class);
                 if ($attributes !== []) {
-                    return $attributes[0]->newInstance()->scopes;
+                    $scopes = [...$scopes, ...$attributes[0]->newInstance()->scopes];
+                    break;
                 }
             }
         }
 
-        return null;
+        return $scopes === [] ? null : array_values(array_unique($scopes));
     }
 
     /**

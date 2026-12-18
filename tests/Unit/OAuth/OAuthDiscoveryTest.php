@@ -136,6 +136,31 @@ final class OAuthDiscoveryTest extends TestCase
         self::assertSame('https://shop.example/items/a%2Fb', $body['resource'] ?? null);
     }
 
+    /** Review, api#51: the document lists the scopes of every operation at the path, HEAD included. */
+    #[Test]
+    public function the_document_lists_every_operations_scopes(): void
+    {
+        $classes = ['GET' => ScopedFixture::class, 'POST' => WriteScopedFixture::class];
+        self::assertSame(['mcp:write', 'mcp'], OAuthIssuer::scopesAt('/mcp', static fn (string $path, string $method): ?string => $classes[$method] ?? null));
+        self::assertSame(['mcp'], OAuthIssuer::scopesAt('/ping', static fn (string $path, string $method): ?string => $method === 'HEAD' ? ScopedFixture::class : null));
+    }
+
+    /** Review, api#51: a challenge the route already sent stays; ours is added beside it. */
+    #[Test]
+    public function an_existing_challenge_is_kept(): void
+    {
+        $metadata = new ResolvedRouteMetadata('/mcp', 'mcp', ['POST'], ScopedFixture::class, ResourceResponse::class, null, null, [], [], []);
+        $request = new Request('POST', '/mcp', ['Host' => 'shop.example'], [], [], [], []);
+        $response = HttpResponse::json([], 401)->withHeaders(['WWW-Authenticate' => 'Basic realm="ops"']);
+
+        $decorated = (new ExternalApiResponseDecorator())->decorate($response, $request, $metadata);
+
+        self::assertSame(
+            ['Basic realm="ops"', 'Bearer resource_metadata="https://shop.example/.well-known/oauth-protected-resource/mcp", scope="mcp"'],
+            $decorated->getHeaders()['WWW-Authenticate'] ?? null,
+        );
+    }
+
     /** @return iterable<string, array{int, class-string, ?string, string}> */
     public static function noChallenge(): iterable
     {
@@ -224,6 +249,7 @@ final class OAuthDiscoveryTest extends TestCase
         self::assertSame(['S256'], $document['code_challenge_methods_supported']);
         self::assertSame(['none'], $document['token_endpoint_auth_methods_supported']);
         self::assertSame('*', $response->getHeaders()['Access-Control-Allow-Origin'] ?? null, 'a browser client reads it cross-site');
+        self::assertSame('private, max-age=300', $response->getHeaders()['Cache-Control'] ?? null, 'no shared cache: the document depends on the tenant');
     }
 
     #[Test]
@@ -266,5 +292,10 @@ final class ScopedFixture
 }
 
 final class UnscopedFixture
+{
+}
+
+#[RequiresScope('mcp:write')]
+final class WriteScopedFixture
 {
 }
