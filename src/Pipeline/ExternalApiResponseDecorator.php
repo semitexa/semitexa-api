@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Pipeline;
 
+use Semitexa\Api\Application\Service\OAuth\OAuthChallenge;
 use Semitexa\Core\Attribute\SatisfiesServiceContract;
 use Semitexa\Core\Contract\RouteResponseDecoratorInterface;
 use Semitexa\Core\Discovery\ResolvedRouteMetadata;
@@ -15,6 +16,9 @@ final class ExternalApiResponseDecorator implements RouteResponseDecoratorInterf
 {
     public function decorate(HttpResponse $response, Request $request, ResolvedRouteMetadata $metadata): HttpResponse
     {
+        // The one decorator binding there is: a protected resource's 401 names its OAuth
+        // metadata here, on every route, external API or not (OAuthChallenge).
+        $response = OAuthChallenge::onto($response, $request, $metadata);
         if (!$metadata->hasExtension('external_api')) {
             return $response;
         }

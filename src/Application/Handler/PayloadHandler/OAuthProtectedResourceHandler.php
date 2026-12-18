@@ -1,0 +1,42 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Application\Handler\PayloadHandler;
+
+use Semitexa\Api\Application\Payload\Request\OAuthProtectedResourcePayload;
+use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
+use Semitexa\Api\Application\Service\OAuth\OAuthMetadataResponse;
+use Semitexa\Core\Attribute\AsPayloadHandler;
+use Semitexa\Core\Attribute\InjectAsMutable;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Contract\TypedHandlerInterface;
+use Semitexa\Core\Discovery\RouteRegistry;
+use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\Request;
+
+#[AsPayloadHandler(payload: OAuthProtectedResourcePayload::class, resource: ResourceResponse::class)]
+final class OAuthProtectedResourceHandler implements TypedHandlerInterface
+{
+    #[InjectAsMutable]
+    protected Request $request;
+
+    #[InjectAsReadonly]
+    protected RouteRegistry $routes;
+
+    public function handle(OAuthProtectedResourcePayload $payload, ResourceResponse $resource): ResourceResponse
+    {
+        $issuer = OAuthIssuer::for($this->request);
+        $path = '/' . $payload->getResource();
+        $routes = $this->routes;
+        $scopes = $issuer === null ? null : OAuthIssuer::scopesAt(
+            $path,
+            static fn (string $at, string $method): ?string => $routes->findRouteTyped($at, $method)?->requestClass,
+        );
+        if ($issuer === null || $scopes === null) {
+            return OAuthMetadataResponse::notFound($resource);
+        }
+
+        return OAuthMetadataResponse::json($resource, OAuthIssuer::protectedResourceMetadata($issuer, $path, $scopes));
+    }
+}
