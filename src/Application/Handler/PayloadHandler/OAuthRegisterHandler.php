@@ -15,7 +15,9 @@ use Semitexa\Core\Attribute\AsPayloadHandler;
 use Semitexa\Core\Attribute\InjectAsMutable;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Contract\TypedHandlerInterface;
+use Semitexa\Core\Exception\RateLimitException;
 use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\RateLimit\RateLimiter;
 use Semitexa\Core\Request;
 use Semitexa\Core\Tenant\TenantContextAccess;
 use Semitexa\Core\Tenant\TenantContextStoreInterface;
@@ -27,6 +29,10 @@ use Semitexa\Orm\Application\Service\Uuid7;
  * A site holds at most MAX_CLIENTS; registering first removes the clients that registered a
  * day ago or more and were never used, so abandoned registrations do not fill it. Past that
  * the request is refused until some expire.
+ *
+ * The count is read, then the client inserted: registrations racing at the cap can pass it
+ * by as many as run at once. The cap bounds abandoned rows, not access, and the per-address
+ * limits keep the race narrow, so it is not worth a lock (review, api#52).
  */
 #[AsPayloadHandler(payload: OAuthRegisterPayload::class, resource: ResourceResponse::class)]
 final class OAuthRegisterHandler implements TypedHandlerInterface
@@ -34,6 +40,9 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
     public const MAX_CLIENTS = 500;
 
     public const UNUSED_CLIENT_LIFETIME = '-1 day';
+
+    /** Registrations per client address: [limit, window in seconds]. */
+    public const RATE_LIMITS = [[5, 60], [20, 3600]];
 
     #[InjectAsMutable]
     protected Request $request;
@@ -44,17 +53,23 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
     #[InjectAsReadonly]
     protected TenantContextStoreInterface $tenantContextStore;
 
+    #[InjectAsMutable]
+    protected RateLimiter $limiter;
+
     public function handle(OAuthRegisterPayload $payload, ResourceResponse $resource): ResourceResponse
     {
         if (OAuthIssuer::for($this->request) === null) {
             return OAuthMetadataResponse::notFound($resource);
         }
-        $body = json_decode((string) $this->request->getContent(), true);
+        $this->holdRateLimits();
+        // Objects stay objects (review, api#52): decoded to arrays, {"0":"https://..."} would
+        // pass where the metadata wants a list.
+        $body = json_decode((string) $this->request->getContent(), false);
         try {
-            if (!is_array($body) || ($body !== [] && array_is_list($body))) {
+            if (!$body instanceof \stdClass) {
                 throw OAuthRegistrationError::metadata('The body is a JSON object.');
             }
-            $metadata = OAuthClientMetadata::from($body, $this->request->getHost());
+            $metadata = OAuthClientMetadata::from(get_object_vars($body), $this->request->getHost());
         } catch (OAuthRegistrationError $e) {
             return OAuthMetadataResponse::json($resource, ['error' => $e->error, 'error_description' => $e->getMessage()])
                 ->setStatusCode(400);
@@ -81,5 +96,22 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
             'response_types' => ['code'],
             'token_endpoint_auth_method' => 'none',
         ], static fn (mixed $value): bool => $value !== null))->setStatusCode(201);
+    }
+
+    /** Every limit holds, or none is spent: a client refused by the hour keeps its minute. */
+    private function holdRateLimits(): void
+    {
+        $spent = [];
+        foreach (self::RATE_LIMITS as [$limit, $window]) {
+            $decision = $this->limiter->attempt(OAuthRegisterPayload::class, $limit, $window);
+            if (!$decision->allowed) {
+                foreach ($spent as $allowed) {
+                    $this->limiter->release($allowed);
+                }
+
+                throw new RateLimitException($decision->retryAfter, $decision->limit);
+            }
+            $spent[] = $decision;
+        }
     }
 }

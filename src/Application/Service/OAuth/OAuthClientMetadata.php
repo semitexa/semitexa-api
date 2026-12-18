@@ -97,11 +97,28 @@ final readonly class OAuthClientMetadata
         }
         $scheme = strtolower($parts['scheme']);
         $host = strtolower($parts['host']);
+        if (!self::isHost($host)) {
+            throw OAuthRegistrationError::redirect('A redirect URI names a valid host: ' . $uri);
+        }
         if ($scheme === 'https' || ($scheme === 'http' && in_array($host, self::LOOPBACK_HOSTS, true))) {
             return;
         }
 
         throw OAuthRegistrationError::redirect('A redirect URI is https, or http on a loopback address: ' . $uri);
+    }
+
+    /**
+     * A DNS name (ASCII, punycode for an IDN) or a bracketed IPv6 literal; parse_url() takes
+     * any bracketed text as a host (review, api#52).
+     */
+    private static function isHost(string $host): bool
+    {
+        if (str_starts_with($host, '[')) {
+            return str_ends_with($host, ']') && filter_var(substr($host, 1, -1), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        }
+
+        return strlen($host) <= 253
+            && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/', $host) === 1;
     }
 
     private static function clientName(mixed $name, string $siteHost): ?string

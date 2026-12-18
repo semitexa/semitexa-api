@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Semitexa\Api\Application\Payload\Request;
 
 use Semitexa\Core\Attribute\AsPublicPayload;
-use Semitexa\Core\Attribute\RateLimit;
 use Semitexa\Core\Attribute\ServedRegardlessOfAccept;
 use Semitexa\Core\Csrf\Attribute\CsrfExempt;
 use Semitexa\Core\Http\Response\ResourceResponse;
@@ -15,6 +14,8 @@ use Semitexa\Core\Http\Response\ResourceResponse;
  *
  * The body is read whole by the handler, which answers in RFC 7591's error format; no
  * session takes part (a connector registers from its server), so no CSRF token either.
+ * Its rate limits are the handler's, counted only once the server is on for this host: a
+ * #[RateLimit] runs first and would answer 429 where the route is not there (review, api#52).
  */
 #[AsPublicPayload(
     path: '/oauth/register',
@@ -25,8 +26,6 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 )]
 #[ServedRegardlessOfAccept]
 #[CsrfExempt]
-#[RateLimit(5, 60)]
-#[RateLimit(20, 3600)]
 final class OAuthRegisterPayload
 {
 }

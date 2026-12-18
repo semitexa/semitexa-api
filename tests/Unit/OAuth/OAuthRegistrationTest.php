@@ -14,7 +14,11 @@ use Semitexa\Api\Application\Service\OAuth\OAuthClientMetadata;
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
 use Semitexa\Api\Application\Service\OAuth\OAuthRegistrationError;
 use Semitexa\Api\Domain\Model\OAuthClient;
+use Semitexa\Core\Exception\RateLimitException;
 use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\RateLimit\InMemoryRateLimitStore;
+use Semitexa\Core\RateLimit\RateLimiter;
+use Semitexa\Core\RateLimit\RateLimitStorage;
 use Semitexa\Core\Request;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
@@ -30,6 +34,8 @@ final class OAuthRegistrationTest extends TestCase
     private OrmManager $orm;
 
     private OAuthClientRepository $clients;
+
+    private RateLimiter $limiter;
 
     protected function setUp(): void
     {
@@ -48,6 +54,12 @@ final class OAuthRegistrationTest extends TestCase
         );
         $this->clients = new OAuthClientRepository();
         (new \ReflectionProperty($this->clients, 'orm'))->setValue($this->clients, $this->orm);
+
+        $storage = new RateLimitStorage();
+        $storage->use(new InMemoryRateLimitStore());
+        $this->limiter = new RateLimiter();
+        (new \ReflectionProperty($this->limiter, 'storage'))->setValue($this->limiter, $storage);
+        (new \ReflectionProperty($this->limiter, 'request'))->setValue($this->limiter, new Request('POST', '/oauth/register', [], [], [], ['remote_addr' => '198.51.100.7'], []));
     }
 
     protected function tearDown(): void
@@ -130,6 +142,42 @@ final class OAuthRegistrationTest extends TestCase
         self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $this->clients->countForTenant('default'));
     }
 
+    /** Review, api#52: a JSON object where the metadata wants a list is refused, not read as one. */
+    #[Test]
+    public function an_object_where_a_list_belongs_is_refused(): void
+    {
+        $uris = $this->register(null, '{"redirect_uris":{"0":"https://claude.ai/api/mcp/auth_callback"}}');
+        self::assertSame(400, $uris->getStatusCode());
+        self::assertSame('invalid_redirect_uri', $this->body($uris)['error'] ?? null);
+
+        $grants = $this->register(null, '{"redirect_uris":["https://claude.ai/api/mcp/auth_callback"],"grant_types":{"0":"authorization_code"}}');
+        self::assertSame('invalid_client_metadata', $this->body($grants)['error'] ?? null);
+        self::assertSame(0, $this->clients->countForTenant('default'));
+    }
+
+    /** Review, api#52: the limits count only where the route is there; elsewhere it stays a 404. */
+    #[Test]
+    public function registrations_are_limited_per_address_where_the_server_is_on_alone(): void
+    {
+        putenv(OAuthIssuer::ENABLE);
+        foreach (range(1, 7) as $attempt) {
+            self::assertSame(404, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode(), 'off, attempt ' . $attempt);
+        }
+        putenv(OAuthIssuer::ENABLE . '=on');
+
+        foreach (range(1, OAuthRegisterHandler::RATE_LIMITS[0][0]) as $attempt) {
+            self::assertSame(201, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode(), 'on, attempt ' . $attempt);
+        }
+        try {
+            $this->register(['redirect_uris' => [self::CLAUDE]]);
+            self::fail('a sixth registration in a minute passed');
+        } catch (RateLimitException $e) {
+            self::assertSame(429, $e->getStatusCode()->value);
+            self::assertGreaterThan(0, $e->getRetryAfter());
+        }
+        self::assertSame(OAuthRegisterHandler::RATE_LIMITS[0][0], $this->clients->countForTenant('default'));
+    }
+
     /** @return iterable<string, array{array<string, mixed>, string}> */
     public static function refused(): iterable
     {
@@ -150,6 +198,8 @@ final class OAuthRegistrationTest extends TestCase
         yield 'implicit' => [['redirect_uris' => [self::CLAUDE], 'response_types' => ['token']], 'invalid_client_metadata'];
         yield 'client credentials' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['client_credentials']], 'invalid_client_metadata'];
         yield 'refresh alone' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['refresh_token']], 'invalid_client_metadata'];
+        yield 'bracketed text' => [['redirect_uris' => ['https://[not-an-ip]/cb']], 'invalid_redirect_uri'];
+        yield 'bad host' => [['redirect_uris' => ['https://claude..ai/cb']], 'invalid_redirect_uri'];
         yield 'name not a string' => [['redirect_uris' => [self::CLAUDE], 'client_name' => ['x']], 'invalid_client_metadata'];
     }
 
@@ -169,9 +219,9 @@ final class OAuthRegistrationTest extends TestCase
     #[Test]
     public function a_native_client_registers_a_loopback_redirect(): void
     {
-        $metadata = OAuthClientMetadata::from(['redirect_uris' => ['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', self::CLAUDE, self::CLAUDE]], 'shop.example');
+        $metadata = OAuthClientMetadata::from(['redirect_uris' => ['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]/cb', 'https://[2001:db8::1]/cb']], 'shop.example');
 
-        self::assertSame(['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', self::CLAUDE], $metadata->redirectUris);
+        self::assertSame(['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]/cb'], $metadata->redirectUris, 'a repeat is kept once');
         self::assertSame(['authorization_code'], $metadata->grantTypes);
         self::assertNull($metadata->clientName);
     }
@@ -214,6 +264,7 @@ final class OAuthRegistrationTest extends TestCase
         $content = $raw ?? json_encode($request, JSON_THROW_ON_ERROR);
         (new \ReflectionProperty($handler, 'request'))->setValue($handler, new Request('POST', '/oauth/register', ['Host' => $host, 'Content-Type' => 'application/json'], [], [], [], [], $content));
         (new \ReflectionProperty($handler, 'clients'))->setValue($handler, $this->clients);
+        (new \ReflectionProperty($handler, 'limiter'))->setValue($handler, $this->limiter);
 
         return $handler->handle(new OAuthRegisterPayload(), new ResourceResponse());
     }
