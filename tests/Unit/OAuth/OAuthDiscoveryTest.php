@@ -75,6 +75,29 @@ final class OAuthDiscoveryTest extends TestCase
         );
     }
 
+    /**
+     * tk-oauth-challenge-locale-stripped-path: /uk/mcp reaches the /mcp route once the locale
+     * prefix is taken off; the document route would look /uk/mcp up and answer 404, so no
+     * challenge names it. The canonical path still gets one, and its document resolves.
+     */
+    #[Test]
+    public function a_route_reached_through_a_locale_prefix_names_no_document_that_would_not_resolve(): void
+    {
+        $metadata = new ResolvedRouteMetadata('/mcp', 'mcp', ['POST'], ScopedFixture::class, ResourceResponse::class, null, null, [], [], []);
+        $routes = new RouteRegistry();
+        $routes->register(['path' => '/mcp', 'methods' => ['POST'], 'name' => 'mcp', 'class' => ScopedFixture::class]);
+        $decorator = new ExternalApiResponseDecorator();
+
+        $localized = $decorator->decorate(HttpResponse::json([], 401), new Request('POST', '/uk/mcp', ['Host' => 'shop.example'], [], [], [], []), $metadata);
+        self::assertSame(HttpResponse::json([], 401)->getHeaders(), $localized->getHeaders(), 'the plain 401, its headers untouched');
+        self::assertSame(['Content-Type'], array_keys($localized->getHeaders()));
+        self::assertSame(404, OAuthProtectedResourceHandler::document($this->request('shop.example'), $routes, '/uk/mcp', new ResourceResponse())->getStatusCode(), 'the document it would have named');
+
+        $canonical = $decorator->decorate(HttpResponse::json([], 401), new Request('POST', '/mcp', ['Host' => 'shop.example'], [], [], [], []), $metadata);
+        self::assertSame('Bearer resource_metadata="https://shop.example/.well-known/oauth-protected-resource/mcp", scope="mcp"', $canonical->getHeaders()['WWW-Authenticate'] ?? null);
+        self::assertSame(200, OAuthProtectedResourceHandler::document($this->request('shop.example'), $routes, '/mcp', new ResourceResponse())->getStatusCode());
+    }
+
     /** Review, api#51: the document the challenge names is found for every method, and at the root. */
     #[Test]
     public function the_resource_document_is_found_for_any_method_and_at_the_root(): void
