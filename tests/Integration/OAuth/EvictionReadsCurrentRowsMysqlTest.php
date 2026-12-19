@@ -9,13 +9,14 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Core\Environment;
+use Semitexa\Orm\Exception\LockWaitTimeoutException;
 use Semitexa\Orm\OrmManager;
 
 /**
- * Review, api#54: inside atomically() under MySQL's REPEATABLE READ, the eviction's candidate
- * SELECT read the transaction's snapshot. A client another registration deleted after the
- * snapshot was named again and again, and the DELETE that missed it never ended the loop. The
- * candidate is now a locking read, which reads the rows as they are.
+ * Review, api#54: inside atomically() under MySQL's REPEATABLE READ, plain reads saw the
+ * transaction's snapshot. A client another registration deleted after it was named again and
+ * again by the eviction, and a count missed what others committed. The admission's count and
+ * candidate are locking reads now, which read the rows as they are and hold the site's rows.
  */
 final class EvictionReadsCurrentRowsMysqlTest extends TestCase
 {
@@ -61,26 +62,33 @@ final class EvictionReadsCurrentRowsMysqlTest extends TestCase
         $this->orm->shutdown();
     }
 
+    /**
+     * The admission counts with a locking read, so from its first count on, no other registration
+     * evicts or inserts on that site until it commits: the count, the candidate and the insert
+     * all see the same rows, and none is a stale snapshot (review, api#54).
+     */
     #[Test]
-    public function a_client_another_registration_evicted_after_the_snapshot_is_not_chosen_again(): void
+    public function another_registration_waits_for_the_admission_in_progress(): void
     {
         $clients = $this->repository($this->orm);
         $clients->save(new OAuthClient('0190a000-0000-7000-8000-000000000001', $this->tenant, null, ['https://claude.ai/cb'], new \DateTimeImmutable('-3 hours')));
         $clients->save(new OAuthClient('0190a000-0000-7000-8000-000000000002', $this->tenant, null, ['https://claude.ai/cb'], new \DateTimeImmutable('-2 hours')));
+        $this->other->getAdapter()->execute('SET SESSION innodb_lock_wait_timeout = 1');
 
         $evicted = $clients->atomically(function () use ($clients): bool {
-            self::assertSame(2, $clients->countForTenant($this->tenant)); // the snapshot is taken here
-            // Another registration evicts the oldest and commits.
-            $this->other->getAdapter()->execute(
-                'DELETE FROM api_oauth_clients WHERE id = :id',
-                ['id' => $this->other->getAdapter()->execute('SELECT id FROM api_oauth_clients WHERE tenant_id = :t ORDER BY created_at ASC LIMIT 1', ['t' => $this->tenant])->fetchOne()['id'] ?? ''],
-            );
+            self::assertSame(2, $clients->countForTenant($this->tenant));
+            try {
+                $this->other->getAdapter()->execute('DELETE FROM api_oauth_clients WHERE tenant_id = :t LIMIT 1', ['t' => $this->tenant]);
+                self::fail('another registration evicted while this admission held the site');
+            } catch (LockWaitTimeoutException) {
+            }
 
             return $clients->evictOldestUnusedForTenant($this->tenant, new \DateTimeImmutable('-1 hour'));
         });
 
         self::assertTrue($evicted);
-        self::assertSame(0, $this->repository($this->other)->countForTenant($this->tenant), 'the second one went, the first was already gone');
+        self::assertSame(1, $this->repository($this->other)->countForTenant($this->tenant), 'the oldest went, by this admission alone');
+        self::assertNotNull($this->repository($this->other)->findForTenant('0190a000-0000-7000-8000-000000000002', $this->tenant));
     }
 
     private function repository(OrmManager $orm): OAuthClientRepository

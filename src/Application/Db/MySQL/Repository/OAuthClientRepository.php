@@ -39,8 +39,11 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
 
     public function countForTenant(string $tenantId): int
     {
-        $row = $this->orm()->getQueryAdapter()->execute(
-            'SELECT COUNT(*) AS n FROM api_oauth_clients WHERE tenant_id = :tenant',
+        $adapter = $this->orm()->getQueryAdapter();
+        // Inside atomically() a locking read, so the count admission decides on is the rows as they
+        // are, as the eviction's candidate is, not the transaction's snapshot (review, api#54).
+        $row = $adapter->execute(
+            'SELECT COUNT(*) AS n FROM api_oauth_clients WHERE tenant_id = :tenant' . ($adapter->inTransaction() ? LockingRead::clause($adapter) : ''),
             ['tenant' => $tenantId],
         )->fetchOne();
 
