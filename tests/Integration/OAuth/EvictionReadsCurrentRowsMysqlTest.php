@@ -9,6 +9,7 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Core\Environment;
+use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\Exception\LockWaitTimeoutException;
 use Semitexa\Orm\OrmManager;
 
@@ -89,6 +90,31 @@ final class EvictionReadsCurrentRowsMysqlTest extends TestCase
         self::assertTrue($evicted);
         self::assertSame(1, $this->repository($this->other)->countForTenant($this->tenant), 'the oldest went, by this admission alone');
         self::assertNotNull($this->repository($this->other)->findForTenant('0190a000-0000-7000-8000-000000000002', $this->tenant));
+    }
+
+    /**
+     * Two first registrations on an empty site both take the gap the locking count reads, and
+     * InnoDB rolls one back when both insert. That one is replayed whole, not turned into an
+     * error for the connector (review, api#54).
+     */
+    #[Test]
+    public function an_admission_rolled_back_by_a_deadlock_is_replayed_whole(): void
+    {
+        $clients = $this->repository($this->orm);
+        $attempts = 0;
+
+        $saved = $clients->atomically(function () use ($clients, &$attempts): int {
+            $clients->save(new OAuthClient(sprintf('0190a000-0000-7000-8000-%012d', 10 + ++$attempts), $this->tenant, null, ['https://claude.ai/cb'], new \DateTimeImmutable()));
+            if ($attempts === 1) {
+                throw new DeadlockException('Deadlock found when trying to get lock');
+            }
+
+            return $clients->countForTenant($this->tenant);
+        });
+
+        self::assertSame(2, $attempts);
+        self::assertSame(1, $saved, 'the rolled-back attempt left nothing behind');
+        self::assertNotNull($this->repository($this->other)->findForTenant('0190a000-0000-7000-8000-000000000012', $this->tenant));
     }
 
     private function repository(OrmManager $orm): OAuthClientRepository

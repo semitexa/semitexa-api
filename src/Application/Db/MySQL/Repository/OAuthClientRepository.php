@@ -90,7 +90,10 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
 
     public function atomically(callable $work): mixed
     {
-        return $this->orm()->getTransactionManager()->run(static fn (): mixed => $work());
+        // Replayed on a deadlock: two first registrations on an empty site both hold the gap the
+        // locking count took, and InnoDB rolls one back when both insert (review, api#54). The work
+        // is the count, the evictions and the insert, all rolled back with it, so a replay is whole.
+        return $this->orm()->getTransactionManager()->runWithRetry(static fn (): mixed => $work());
     }
 
     private function repository(): DomainRepository
