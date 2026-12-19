@@ -10,6 +10,7 @@ use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
 use Semitexa\Orm\OrmManager;
+use Semitexa\Orm\Query\LockingRead;
 use Semitexa\Orm\Repository\DomainRepository;
 
 #[SatisfiesRepositoryContract(of: OAuthClientRepositoryInterface::class)]
@@ -65,9 +66,14 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         // goes or none is left, so false always means "none eligible" (review, api#52). This
         // ends: $before is fixed, so no row joins the eligible set while it runs, and every lost
         // attempt is a row that left it for good.
+        // A locking read, so the candidate is read current, not from the transaction's snapshot:
+        // inside atomically() under REPEATABLE READ a plain SELECT kept naming a row another
+        // registration had already deleted, and the DELETE missing it forever never ended this
+        // loop (review, api#54). SQLite has no row locks; its BEGIN IMMEDIATE serializes writers.
+        $lock = LockingRead::clause($adapter);
         while (true) {
             $row = $adapter->execute(
-                'SELECT id FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before ORDER BY created_at ASC LIMIT 1',
+                'SELECT id FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before ORDER BY created_at ASC LIMIT 1' . $lock,
                 ['tenant' => $tenantId, 'before' => $before->format('Y-m-d H:i:s')],
             )->fetchOne();
             if (!is_array($row) || !isset($row['id'])) {
