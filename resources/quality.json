@@ -1,0 +1,16 @@
+{
+    "_": "This package's share of the Semitexa quality ledger: lower is better. Written only by `bin/semitexa ai:quality`; do not edit by hand.",
+    "metrics": {
+        "tests.skip-calls": {
+            "count": 2,
+            "accepted": [
+                {
+                    "at": "2026-12-19",
+                    "from": 0,
+                    "to": 2,
+                    "reason": "api#54: EvictionReadsCurrentRowsMysqlTest reproduces InnoDB's REPEATABLE READ snapshot, which only MySQL has; it skips off MySQL or without DB_HOST, as orm's RequiresDatabase tests do"
+                }
+            ]
+        }
+    }
+}
