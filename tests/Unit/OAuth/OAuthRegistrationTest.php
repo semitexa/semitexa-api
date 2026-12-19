@@ -257,6 +257,8 @@ final class OAuthRegistrationTest extends TestCase
 
                 return false;
             }
+
+            public function atomically(callable $work): mixed { return $this->real->atomically($work); }
         };
         $this->clients = $racing;
         try {
@@ -265,6 +267,57 @@ final class OAuthRegistrationTest extends TestCase
             $this->clients = $real;
         }
         self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $real->countForTenant('default'));
+    }
+
+    /** tk-oauth-eviction-commits-with-admission: a registration refused for room evicts nobody. */
+    #[Test]
+    public function a_refused_registration_leaves_every_client_it_evicted(): void
+    {
+        // Eleven over the cap, every one evictable: ten evictions leave it still full, so 503.
+        for ($i = 0; $i < OAuthRegisterHandler::MAX_CLIENTS + 11; $i++) {
+            $this->clients->save(new OAuthClient(sprintf('0190e000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-' . (7000 - $i) . ' seconds')));
+        }
+
+        self::assertSame(503, $this->register(['redirect_uris' => [self::CLAUDE]])->getStatusCode());
+
+        self::assertSame(OAuthRegisterHandler::MAX_CLIENTS + 11, $this->clients->countForTenant('default'));
+        self::assertNotNull($this->clients->findForTenant('0190e000-0000-7000-8000-000000000000', 'default'), 'the oldest, evicted first, is back');
+    }
+
+    /** tk-oauth-eviction-commits-with-admission: an insert that fails takes its evictions back with it. */
+    #[Test]
+    public function a_registration_whose_insert_fails_leaves_every_client_it_evicted(): void
+    {
+        for ($i = 0; $i < OAuthRegisterHandler::MAX_CLIENTS; $i++) {
+            $this->clients->save(new OAuthClient(sprintf('0190d000-0000-7000-8000-%012d', $i), 'default', null, [self::CLAUDE], new \DateTimeImmutable('-' . (7000 - $i) . ' seconds')));
+        }
+        $real = $this->clients;
+        $this->clients = new class ($real) implements OAuthClientRepositoryInterface {
+            public function __construct(private readonly OAuthClientRepositoryInterface $real) {}
+
+            public function save(OAuthClient $client): void { throw new \RuntimeException('the insert failed'); }
+
+            public function findForTenant(string $clientId, string $tenantId): ?OAuthClient { return $this->real->findForTenant($clientId, $tenantId); }
+
+            public function countForTenant(string $tenantId): int { return $this->real->countForTenant($tenantId); }
+
+            public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int { return $this->real->purgeUnusedForTenant($tenantId, $before); }
+
+            public function evictOldestUnusedForTenant(string $tenantId, \DateTimeImmutable $before): bool { return $this->real->evictOldestUnusedForTenant($tenantId, $before); }
+
+            public function atomically(callable $work): mixed { return $this->real->atomically($work); }
+        };
+        try {
+            $this->register(['redirect_uris' => [self::CLAUDE]]);
+            self::fail('the failed insert was not thrown on');
+        } catch (\RuntimeException $e) {
+            self::assertSame('the insert failed', $e->getMessage());
+        } finally {
+            $this->clients = $real;
+        }
+
+        self::assertSame(OAuthRegisterHandler::MAX_CLIENTS, $real->countForTenant('default'));
+        self::assertNotNull($real->findForTenant('0190d000-0000-7000-8000-000000000000', 'default'), 'the client it evicted is back');
     }
 
     /** @return iterable<string, array{array<string, mixed>, string}> */

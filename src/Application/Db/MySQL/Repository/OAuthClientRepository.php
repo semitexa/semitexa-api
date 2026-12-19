@@ -79,6 +79,11 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         }
     }
 
+    public function atomically(callable $work): mixed
+    {
+        return $this->orm()->getTransactionManager()->run(static fn (): mixed => $work());
+    }
+
     private function repository(): DomainRepository
     {
         return $this->repository ??= $this->orm()->repository(OAuthClientResourceModel::class, OAuthClient::class);

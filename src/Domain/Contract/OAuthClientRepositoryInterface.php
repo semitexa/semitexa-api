@@ -24,4 +24,14 @@ interface OAuthClientRepositoryInterface
      * there is none (or each one tried was taken by another request first).
      */
     public function evictOldestUnusedForTenant(string $tenantId, \DateTimeImmutable $before): bool;
+
+    /**
+     * Runs $work as one unit: what it writes through this repository lands together, or, when it
+     * throws, none of it does, and the exception is thrown on.
+     *
+     * @template T
+     * @param callable(): T $work
+     * @return T
+     */
+    public function atomically(callable $work): mixed;
 }

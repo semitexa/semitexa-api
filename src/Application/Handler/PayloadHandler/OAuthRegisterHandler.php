@@ -9,6 +9,7 @@ use Semitexa\Api\Application\Service\OAuth\OAuthClientMetadata;
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
 use Semitexa\Api\Application\Service\OAuth\OAuthMetadataResponse;
 use Semitexa\Api\Application\Service\OAuth\OAuthRegistrationError;
+use Semitexa\Api\Application\Service\OAuth\OAuthRegistryFull;
 use Semitexa\Api\Domain\Contract\OAuthClientRepositoryInterface;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Core\Attribute\AsPayloadHandler;
@@ -89,15 +90,26 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
 
         $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
         $now = new \DateTimeImmutable();
+        // Age, not admission: the day-old clients go whatever this registration's fate.
         $this->clients->purgeUnusedForTenant($tenant, $now->modify(self::UNUSED_CLIENT_LIFETIME));
-        if (!$this->makeRoom($tenant)) {
+        // Room and the new client together (tk-oauth-eviction-commits-with-admission): a refusal
+        // or a failed insert rolls the evictions back, so no connector loses its id to a
+        // registration that was never admitted.
+        try {
+            $client = $this->clients->atomically(function () use ($tenant, $metadata, $now): OAuthClient {
+                if (!$this->makeRoom($tenant)) {
+                    throw new OAuthRegistryFull();
+                }
+                $client = new OAuthClient(Uuid7::generate(), $tenant, $metadata->clientName, $metadata->redirectUris, $now);
+                $this->clients->save($client);
+
+                return $client;
+            });
+        } catch (OAuthRegistryFull) {
             return OAuthMetadataResponse::json($resource, ['error' => 'temporarily_unavailable', 'error_description' => 'This site holds as many clients as it may; try again later.'])
                 ->setStatusCode(503)
                 ->setHeader('Retry-After', '3600');
         }
-
-        $client = new OAuthClient(Uuid7::generate(), $tenant, $metadata->clientName, $metadata->redirectUris, $now);
-        $this->clients->save($client);
 
         return OAuthMetadataResponse::json($resource, array_filter([
             'client_id' => $client->getId(),
