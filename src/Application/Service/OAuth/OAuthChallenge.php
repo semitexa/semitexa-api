@@ -6,6 +6,7 @@ namespace Semitexa\Api\Application\Service\OAuth;
 
 use Semitexa\Api\Application\Payload\Request\OAuthProtectedResourcePayload;
 use Semitexa\Core\Discovery\ResolvedRouteMetadata;
+use Semitexa\Core\Http\RoutePathPattern;
 use Semitexa\Core\HttpResponse;
 use Semitexa\Core\Request;
 
@@ -38,6 +39,13 @@ final class OAuthChallenge
         // resource. Such a request gets the plain 401; the client calls the canonical URL.
         $path = $request->getPath();
         if ($path !== '/' && !self::representable($path)) {
+            return $response;
+        }
+        // Only a path the route itself answers to (tk-oauth-challenge-locale-stripped-path): a
+        // route reached through a rewritten path, /uk/mcp routed as /mcp after the locale prefix
+        // was taken off, would name a document that looks /uk/mcp up and answers 404. Such a
+        // request gets the plain 401 too; the client calls the canonical URL.
+        if (preg_match(RoutePathPattern::compile($metadata->path, $metadata->requirements)['regex'], $path) !== 1) {
             return $response;
         }
 
