@@ -248,6 +248,7 @@ final class OAuthRegistrationTest extends TestCase
             public function findForTenant(string $clientId, string $tenantId): ?OAuthClient { return $this->real->findForTenant($clientId, $tenantId); }
 
             public function countForTenant(string $tenantId): int { return $this->real->countForTenant($tenantId); }
+            public function markUsed(string $clientId, string $tenantId, \DateTimeImmutable $at): void { $this->real->markUsed($clientId, $tenantId, $at); }
 
             public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int { return $this->real->purgeUnusedForTenant($tenantId, $before); }
 
@@ -300,6 +301,7 @@ final class OAuthRegistrationTest extends TestCase
             public function findForTenant(string $clientId, string $tenantId): ?OAuthClient { return $this->real->findForTenant($clientId, $tenantId); }
 
             public function countForTenant(string $tenantId): int { return $this->real->countForTenant($tenantId); }
+            public function markUsed(string $clientId, string $tenantId, \DateTimeImmutable $at): void { $this->real->markUsed($clientId, $tenantId, $at); }
 
             public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int { return $this->real->purgeUnusedForTenant($tenantId, $before); }
 

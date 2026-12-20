@@ -9,6 +9,7 @@ use Semitexa\Api\Domain\Contract\OAuthClientRepositoryInterface;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
+use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Query\LockingRead;
 use Semitexa\Orm\Repository\DomainRepository;
@@ -52,11 +53,23 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         return is_numeric($count) ? (int) $count : 0;
     }
 
+    public function markUsed(string $clientId, string $tenantId, \DateTimeImmutable $at): void
+    {
+        // One column, one statement: nothing else in the row is read and written back.
+        if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/', $clientId) !== 1) {
+            return;
+        }
+        $this->orm()->getQueryAdapter()->execute(
+            'UPDATE api_oauth_clients SET last_used_at = :at WHERE id = :id AND tenant_id = :tenant',
+            ['at' => self::utc($at), 'id' => Uuid7::toBytes($clientId), 'tenant' => $tenantId],
+        );
+    }
+
     public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int
     {
         return $this->orm()->getQueryAdapter()->execute(
             'DELETE FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before',
-            ['tenant' => $tenantId, 'before' => $before->format('Y-m-d H:i:s')],
+            ['tenant' => $tenantId, 'before' => self::utc($before)],
         )->rowCount;
     }
 
@@ -77,7 +90,7 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         while (true) {
             $row = $adapter->execute(
                 'SELECT id FROM api_oauth_clients WHERE tenant_id = :tenant AND last_used_at IS NULL AND created_at < :before ORDER BY created_at ASC LIMIT 1' . $lock,
-                ['tenant' => $tenantId, 'before' => $before->format('Y-m-d H:i:s')],
+                ['tenant' => $tenantId, 'before' => self::utc($before)],
             )->fetchOne();
             if (!is_array($row) || !isset($row['id'])) {
                 return false;
@@ -94,6 +107,12 @@ final class OAuthClientRepository implements OAuthClientRepositoryInterface
         // locking count took, and InnoDB rolls one back when both insert (review, api#54). The work
         // is the count, the evictions and the insert, all rolled back with it, so a replay is whole.
         return $this->orm()->getTransactionManager()->runWithRetry(static fn (): mixed => $work());
+    }
+
+    /** As the ORM writes a DATETIME: in UTC (review, O4a). */
+    private static function utc(\DateTimeImmutable $at): string
+    {
+        return $at->setTimezone(new \DateTimeZone('UTC'))->format('Y-m-d H:i:s');
     }
 
     private function repository(): DomainRepository

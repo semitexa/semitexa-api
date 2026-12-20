@@ -16,6 +16,9 @@ interface OAuthClientRepositoryInterface
 
     public function countForTenant(string $tenantId): int;
 
+    /** Records that this site's client was used at $at: a used client is never purged as unused. */
+    public function markUsed(string $clientId, string $tenantId, \DateTimeImmutable $at): void;
+
     /** Removes this site's clients never used and registered before $before; returns how many. */
     public function purgeUnusedForTenant(string $tenantId, \DateTimeImmutable $before): int;
 
