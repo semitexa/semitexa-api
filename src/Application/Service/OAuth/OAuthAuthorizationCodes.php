@@ -56,7 +56,9 @@ final class OAuthAuthorizationCodes
                 codeChallenge: $request->codeChallenge,
                 resource: $request->resource,
                 scope: $request->scope,
-                expiresAt: $now->modify('+' . self::LIFETIME_SECONDS . ' seconds'),
+                // Counted on the timestamp: a modify() on wall time crossing a fall-back
+                // transition gave 3660 seconds (review 6430625843).
+                expiresAt: (new \DateTimeImmutable('@' . ($now->getTimestamp() + self::LIFETIME_SECONDS)))->setTimezone($now->getTimezone()),
                 createdAt: $now,
             ));
 

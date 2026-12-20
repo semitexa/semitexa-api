@@ -241,6 +241,18 @@ final class OAuthAuthorizationCodesTest extends TestCase
         self::assertEquals($this->now, $this->clients->findForTenant(self::CLIENT, 'default')?->getLastUsedAt(), 'a used client is never purged as unused');
     }
 
+    /** Review 6430625843 (api#55): a code lives sixty seconds, a fall-back transition included. */
+    #[Test]
+    public function a_code_lives_sixty_seconds_across_a_clock_change(): void
+    {
+        // 01:59:30 EDT on 2026-11-01: a minute later the clock has gone back to 01:00:30 EST.
+        $now = (new \DateTimeImmutable('@1793512770'))->setTimezone(new \DateTimeZone('America/New_York'));
+        $code = $this->codes->issue($this->validate(), 'user-7', $now);
+
+        $stored = $this->codeRows->findByHash(hash('sha256', $code), 'default');
+        self::assertSame(1793512830, $stored?->getExpiresAt()->getTimestamp());
+    }
+
     /** Review 6430355356 (api#55): a native prepare, which a transaction's adapter uses, refuses a name used twice. */
     #[Test]
     public function the_claim_names_each_parameter_once(): void
