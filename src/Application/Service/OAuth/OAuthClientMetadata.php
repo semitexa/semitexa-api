@@ -22,7 +22,7 @@ final readonly class OAuthClientMetadata
 
     public const MAX_NAME_LENGTH = 64;
 
-    private const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost'];
+    public const LOOPBACK_HOSTS = ['127.0.0.1', '[::1]', 'localhost'];
 
     private const GRANT_TYPES = ['authorization_code', 'refresh_token'];
 
