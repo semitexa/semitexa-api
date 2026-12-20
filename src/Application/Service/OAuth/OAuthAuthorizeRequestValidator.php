@@ -47,8 +47,9 @@ final class OAuthAuthorizeRequestValidator
         }
         $state = self::one($query, 'state');
         if ($state !== null && strlen($state) > self::MAX_STATE_LENGTH) {
-            // Refused, not dropped: a client that gets no state back cannot tell this answer is its own.
-            throw OAuthAuthorizeError::toClient('invalid_request', 'state is at most ' . self::MAX_STATE_LENGTH . ' characters.', new OAuthAuthorizeRequest($client, $tenantId, $redirectUri, '', $resource, MachineCredentialIssuer::ACCOUNT_SCOPE, null));
+            // Refused, not dropped, and with the state it sent: a client that gets no state back
+            // cannot tell this answer is its own (review, api#55).
+            throw OAuthAuthorizeError::toClient('invalid_request', 'state is at most ' . self::MAX_STATE_LENGTH . ' characters.', new OAuthAuthorizeRequest($client, $tenantId, $redirectUri, '', $resource, MachineCredentialIssuer::ACCOUNT_SCOPE, $state));
         }
         $request = new OAuthAuthorizeRequest($client, $tenantId, $redirectUri, '', $resource, MachineCredentialIssuer::ACCOUNT_SCOPE, $state);
 
@@ -64,6 +65,10 @@ final class OAuthAuthorizeRequestValidator
         }
         if (self::one($query, 'resource') !== $resource) {
             throw OAuthAuthorizeError::toClient('invalid_target', 'resource must be ' . $resource . '.', $request);
+        }
+        // A scope given as anything but a string is malformed, not absent (review, api#55).
+        if (array_key_exists('scope', $query) && !is_string($query['scope'])) {
+            throw OAuthAuthorizeError::toClient('invalid_request', 'scope must be a string.', $request);
         }
         $scope = self::one($query, 'scope');
         if ($scope !== null && $scope !== MachineCredentialIssuer::ACCOUNT_SCOPE) {
@@ -114,11 +119,15 @@ final class OAuthAuthorizeRequestValidator
             return null;
         }
         $parts = parse_url($uri);
-        if (!is_array($parts) || ($parts['scheme'] ?? null) !== 'http' || !in_array($parts['host'] ?? null, OAuthClientMetadata::LOOPBACK_HOSTS, true)
-            || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+        if (!is_array($parts) || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+            return null;
+        }
+        // Scheme and host in any case, as registration took them; the path as it is (review, api#55).
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        if (strtolower((string) ($parts['scheme'] ?? '')) !== 'http' || !in_array($host, OAuthClientMetadata::LOOPBACK_HOSTS, true)) {
             return null;
         }
 
-        return 'http://' . $parts['host'] . ($parts['path'] ?? '') . (isset($parts['query']) ? '?' . $parts['query'] : '');
+        return 'http://' . $host . ($parts['path'] ?? '') . (isset($parts['query']) ? '?' . $parts['query'] : '');
     }
 }

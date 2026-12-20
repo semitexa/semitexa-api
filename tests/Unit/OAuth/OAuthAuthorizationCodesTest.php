@@ -129,6 +129,35 @@ final class OAuthAuthorizationCodesTest extends TestCase
         }
     }
 
+    /** Review, api#55: a loopback registered in capitals may change its port too. */
+    #[Test]
+    public function a_loopback_registered_in_capitals_may_pick_its_port(): void
+    {
+        $this->clients->save(new OAuthClient('0193e9a0-0000-7000-8000-000000000003', 'default', 'Tool', ['HTTP://LOCALHOST/cb'], $this->now));
+
+        $request = $this->validate(['client_id' => '0193e9a0-0000-7000-8000-000000000003', 'redirect_uri' => 'HTTP://LOCALHOST:53211/cb']);
+
+        self::assertSame('HTTP://LOCALHOST:53211/cb', $request->redirectUri);
+        $this->expectExceptionMessage('The address this application asked to be sent back to is not one it registered.');
+        $this->validate(['client_id' => '0193e9a0-0000-7000-8000-000000000003', 'redirect_uri' => 'HTTP://LOCALHOST:53211/CB']);
+    }
+
+    /** Review, api#55: a client removed after its request was checked gets no code, and no code row is left. */
+    #[Test]
+    public function a_client_removed_since_the_check_gets_no_code(): void
+    {
+        $request = $this->validate();
+        $this->orm->getAdapter()->execute('DELETE FROM api_oauth_clients');
+
+        try {
+            $this->codes->issue($request, 'user-7', $this->now);
+            self::fail('a code was issued');
+        } catch (OAuthAuthorizeError $e) {
+            self::assertSame('This application is not registered on this site.', $e->getMessage());
+        }
+        self::assertSame(0, (int) ($this->orm->getAdapter()->execute('SELECT COUNT(*) AS n FROM api_oauth_codes')->fetchOne()['n'] ?? -1));
+    }
+
     /** Review, O4a: parse_url() reads a CR LF as "__"; a loopback redirect carrying one matches nothing. */
     #[Test]
     public function a_loopback_redirect_with_a_control_character_matches_nothing(): void
@@ -144,7 +173,7 @@ final class OAuthAuthorizationCodesTest extends TestCase
         }
     }
 
-    /** Review, O4a: an over-long state is refused, not dropped, so the client knows the answer is its own. */
+    /** Review, O4a and api#55: an over-long state is refused, not dropped, and sent back, so the client knows the answer is its own. */
     #[Test]
     public function an_over_long_state_is_refused(): void
     {
@@ -153,7 +182,7 @@ final class OAuthAuthorizationCodesTest extends TestCase
             self::fail('the request was taken');
         } catch (OAuthAuthorizeError $e) {
             self::assertSame('invalid_request', $e->error);
-            self::assertSame(self::CLAUDE . '?error=invalid_request&error_description=state%20is%20at%20most%201000%20characters.&iss=https%3A%2F%2Fshop.example', $e->redirectUrl('https://shop.example'));
+            self::assertSame(self::CLAUDE . '?error=invalid_request&error_description=state%20is%20at%20most%201000%20characters.&state=' . str_repeat('s', 1001) . '&iss=https%3A%2F%2Fshop.example', $e->redirectUrl('https://shop.example'));
         }
     }
 
@@ -175,6 +204,7 @@ final class OAuthAuthorizationCodesTest extends TestCase
         yield 'no resource' => [['resource' => null], 'invalid_target'];
         yield "another site's resource" => [['resource' => 'https://other.example/mcp'], 'invalid_target'];
         yield 'another scope' => [['scope' => 'admin'], 'invalid_scope'];
+        yield 'a scope as a list' => [['scope' => ['admin']], 'invalid_request'];
     }
 
     /** @param array<string, mixed> $change */

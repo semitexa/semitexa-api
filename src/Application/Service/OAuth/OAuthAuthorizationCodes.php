@@ -31,8 +31,17 @@ final class OAuthAuthorizationCodes
     protected OAuthClientRepositoryInterface $clients;
 
     /** The code for the client's redirect, after $accountId consented to $request. */
+    /**
+     * @throws OAuthAuthorizeError when the client was removed since the request was checked
+     */
     public function issue(OAuthAuthorizeRequest $request, string $accountId, \DateTimeImmutable $now): string
     {
+        // Marked used first, then seen to be there: a used client is never purged, so once both hold
+        // no registration's cleanup can remove it under the code (review, api#55).
+        $this->clients->markUsed($request->client->getId(), $request->tenantId, $now);
+        if ($this->clients->findForTenant($request->client->getId(), $request->tenantId) === null) {
+            throw OAuthAuthorizeError::onPage('This application is not registered on this site.');
+        }
         $code = self::base64url(random_bytes(32));
         $this->codes->save(new OAuthAuthorizationCode(
             id: Uuid7::generate(),
@@ -47,7 +56,6 @@ final class OAuthAuthorizationCodes
             expiresAt: $now->modify('+' . self::LIFETIME_SECONDS . ' seconds'),
             createdAt: $now,
         ));
-        $this->clients->markUsed($request->client->getId(), $request->tenantId, $now);
 
         return $code;
     }
