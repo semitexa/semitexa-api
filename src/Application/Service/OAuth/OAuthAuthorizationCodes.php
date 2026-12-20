@@ -37,27 +37,31 @@ final class OAuthAuthorizationCodes
     public function issue(OAuthAuthorizeRequest $request, string $accountId, \DateTimeImmutable $now): string
     {
         // Marked used first, then seen to be there: a used client is never purged, so once both hold
-        // no registration's cleanup can remove it under the code (review, api#55).
-        $this->clients->markUsed($request->client->getId(), $request->tenantId, $now);
-        if ($this->clients->findForTenant($request->client->getId(), $request->tenantId) === null) {
-            throw OAuthAuthorizeError::onPage('This application is not registered on this site.');
-        }
-        $code = self::base64url(random_bytes(32));
-        $this->codes->save(new OAuthAuthorizationCode(
-            id: Uuid7::generate(),
-            codeHash: hash('sha256', $code),
-            tenantId: $request->tenantId,
-            clientId: $request->client->getId(),
-            accountId: $accountId,
-            redirectUri: $request->redirectUri,
-            codeChallenge: $request->codeChallenge,
-            resource: $request->resource,
-            scope: $request->scope,
-            expiresAt: $now->modify('+' . self::LIFETIME_SECONDS . ' seconds'),
-            createdAt: $now,
-        ));
+        // no registration's cleanup can remove it under the code (review, api#55). All three in one
+        // transaction: an issuance that fails leaves the client unused, so its slot can still be
+        // reclaimed (review 6429697404).
+        return $this->clients->atomically(function () use ($request, $accountId, $now): string {
+            $this->clients->markUsed($request->client->getId(), $request->tenantId, $now);
+            if ($this->clients->findForTenant($request->client->getId(), $request->tenantId) === null) {
+                throw OAuthAuthorizeError::onPage('This application is not registered on this site.');
+            }
+            $code = self::base64url(random_bytes(32));
+            $this->codes->save(new OAuthAuthorizationCode(
+                id: Uuid7::generate(),
+                codeHash: hash('sha256', $code),
+                tenantId: $request->tenantId,
+                clientId: $request->client->getId(),
+                accountId: $accountId,
+                redirectUri: $request->redirectUri,
+                codeChallenge: $request->codeChallenge,
+                resource: $request->resource,
+                scope: $request->scope,
+                expiresAt: $now->modify('+' . self::LIFETIME_SECONDS . ' seconds'),
+                createdAt: $now,
+            ));
 
-        return $code;
+            return $code;
+        });
     }
 
     /**

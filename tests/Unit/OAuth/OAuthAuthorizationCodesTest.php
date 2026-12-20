@@ -14,6 +14,8 @@ use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeError;
 use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeRequest;
 use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeRequestValidator;
 use Semitexa\Api\Application\Service\OAuth\OAuthCodeRefused;
+use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
+use Semitexa\Api\Domain\Model\OAuthAuthorizationCode;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
@@ -239,6 +241,34 @@ final class OAuthAuthorizationCodesTest extends TestCase
         self::assertEquals($this->now, $this->clients->findForTenant(self::CLIENT, 'default')?->getLastUsedAt(), 'a used client is never purged as unused');
     }
 
+    /** Review 6429697404 (api#55): an issuance that fails leaves the client unused, so its slot can be reclaimed. */
+    #[Test]
+    public function a_failed_issuance_leaves_the_client_unused(): void
+    {
+        $failing = new class ($this->codeRows) implements OAuthAuthorizationCodeRepositoryInterface {
+            public function __construct(private readonly OAuthAuthorizationCodeRepositoryInterface $real) {}
+
+            public function save(OAuthAuthorizationCode $code): void { throw new \RuntimeException('the insert failed'); }
+
+            public function claim(string $codeHash, string $tenantId, \DateTimeImmutable $now): ?OAuthAuthorizationCode { return $this->real->claim($codeHash, $tenantId, $now); }
+
+            public function findByHash(string $codeHash, string $tenantId): ?OAuthAuthorizationCode { return $this->real->findByHash($codeHash, $tenantId); }
+
+            public function purgeExpired(\DateTimeImmutable $before): int { return $this->real->purgeExpired($before); }
+        };
+        (new \ReflectionProperty($this->codes, 'codes'))->setValue($this->codes, $failing);
+
+        try {
+            $this->codes->issue($this->validate(), 'user-7', $this->now);
+            self::fail('a code was issued');
+        } catch (\RuntimeException $e) {
+            self::assertSame('the insert failed', $e->getMessage());
+        }
+        $client = $this->clients->findForTenant(self::CLIENT, 'default');
+        self::assertSame(self::CLIENT, $client?->getId());
+        self::assertNull($client->getLastUsedAt(), 'the mark went back with the failed insert');
+    }
+
     #[Test]
     public function a_second_redemption_is_refused_and_names_the_first(): void
     {
@@ -347,7 +377,7 @@ final class OAuthAuthorizationCodesTest extends TestCase
         ], static fn (mixed $value): bool => $value !== null);
     }
 
-    private function redeem(string $code, string $client = self::CLIENT, string $redirect = self::CLAUDE, string $resource = self::RESOURCE, string $verifier = self::VERIFIER, ?\DateTimeImmutable $at = null): \Semitexa\Api\Domain\Model\OAuthAuthorizationCode
+    private function redeem(string $code, string $client = self::CLIENT, string $redirect = self::CLAUDE, string $resource = self::RESOURCE, string $verifier = self::VERIFIER, ?\DateTimeImmutable $at = null): OAuthAuthorizationCode
     {
         return $this->codes->redeem($code, $client, $redirect, $resource, $verifier, 'default', $at ?? $this->now->modify('+10 seconds'));
     }
