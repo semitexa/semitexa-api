@@ -241,6 +241,17 @@ final class OAuthAuthorizationCodesTest extends TestCase
         self::assertEquals($this->now, $this->clients->findForTenant(self::CLIENT, 'default')?->getLastUsedAt(), 'a used client is never purged as unused');
     }
 
+    /** Review 6430355356 (api#55): a native prepare, which a transaction's adapter uses, refuses a name used twice. */
+    #[Test]
+    public function the_claim_names_each_parameter_once(): void
+    {
+        $sql = (new \ReflectionClassConstant(OAuthAuthorizationCodeRepository::class, 'CLAIM_SQL'))->getValue();
+        self::assertIsString($sql);
+        preg_match_all('/(?<!:):([a-z_]+)/', $sql, $names);
+
+        self::assertSame(['redeemed_at', 'hash', 'tenant', 'now'], $names[1]);
+    }
+
     /** Review 6429697404 (api#55): an issuance that fails leaves the client unused, so its slot can be reclaimed. */
     #[Test]
     public function a_failed_issuance_leaves_the_client_unused(): void

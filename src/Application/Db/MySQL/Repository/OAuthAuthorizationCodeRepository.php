@@ -25,12 +25,19 @@ final class OAuthAuthorizationCodeRepository implements OAuthAuthorizationCodeRe
         $this->repository()->insert($code);
     }
 
+    /**
+     * Each named parameter once: a transaction pins an adapter that hands the statement to PDO as it
+     * is, and a native prepare refuses a name used twice (review, api#55).
+     */
+    private const CLAIM_SQL = 'UPDATE api_oauth_codes SET redeemed_at = :redeemed_at'
+        . ' WHERE code_hash = :hash AND tenant_id = :tenant AND redeemed_at IS NULL AND expires_at > :now';
+
     public function claim(string $codeHash, string $tenantId, \DateTimeImmutable $now): ?OAuthAuthorizationCode
     {
         $at = self::utc($now);
         $claimed = $this->orm()->getQueryAdapter()->execute(
-            'UPDATE api_oauth_codes SET redeemed_at = :now WHERE code_hash = :hash AND tenant_id = :tenant AND redeemed_at IS NULL AND expires_at > :now',
-            ['now' => $at, 'hash' => $codeHash, 'tenant' => $tenantId],
+            self::CLAIM_SQL,
+            ['redeemed_at' => $at, 'hash' => $codeHash, 'tenant' => $tenantId, 'now' => $at],
         )->rowCount;
 
         return $claimed === 1 ? $this->findByHash($codeHash, $tenantId) : null;
