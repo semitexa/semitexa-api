@@ -208,6 +208,21 @@ final class PersonalAccessTokenTest extends TestCase
         self::assertCount(1, $acts->done, 'a refused request is not recorded as done');
     }
 
+    /** The account's journal is written from these events, and the account made no token. */
+    #[Test]
+    public function a_token_of_an_act_is_not_reported_as_the_account_s_own(): void
+    {
+        [$store, $issuer, $events] = $this->issuer();
+        $issued = $issuer->issueForAct(self::ACT, 'alice', 'museum', 'support', new \DateTimeImmutable('+30 minutes'));
+        $acts = new PatActs([self::ACT => ['alice', 'museum']]);
+        self::assertTrue($this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], $events, $acts)?->success);
+        $issuer->revoke($issued->credential);
+        self::assertSame([], $events->seen);
+
+        $issuer->revoke($issuer->issueForAccount('alice', 'museum', 'claude desktop')->credential);
+        self::assertCount(2, $events->seen, 'the account\'s own is reported');
+    }
+
     #[Test]
     public function a_request_of_an_act_that_cannot_be_recorded_is_refused(): void
     {

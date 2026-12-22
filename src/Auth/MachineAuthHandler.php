@@ -144,7 +144,7 @@ final class MachineAuthHandler implements AuthHandlerInterface
             $this->credentials->update($credential);
         }
 
-        if ($firstUse) {
+        if ($firstUse && $act === null) {
             $this->reportFirstUse($credential, $now);
         }
 
