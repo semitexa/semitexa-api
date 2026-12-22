@@ -31,6 +31,13 @@ final readonly class MachineCredential
      */
     public const ACCOUNT_HASH_MARK = 'acct$';
 
+    /**
+     * Prefixed, as `act$<act id>$`, to the hash of a token issued while an owner acts as the
+     * account. The act is part of what the secret is verified by, so the token cannot lose it
+     * and live on as the account's own, and a release that knows no acts refuses it.
+     */
+    private const ACT_HASH_PATTERN = '/^act\$([0-9a-z-]{1,64})\$/D';
+
     private int $requestCount;
 
     /**
@@ -148,6 +155,23 @@ final readonly class MachineCredential
         return $this->ownerUserId;
     }
 
+    /** The act this token was issued for and ends with; null for every other credential. */
+    public function getActId(): ?string
+    {
+        return preg_match(self::ACT_HASH_PATTERN, $this->secretHash, $m) === 1 ? $m[1] : null;
+    }
+
+    /** How the hash of a token issued for $actId is stored. */
+    public static function hashForAct(string $actId, string $hash): string
+    {
+        $marked = 'act$' . $actId . '$' . $hash;
+        if (preg_match(self::ACT_HASH_PATTERN, $marked, $m) !== 1 || $m[1] !== $actId) {
+            throw new \InvalidArgumentException('Not an act id.');
+        }
+
+        return $marked;
+    }
+
     /** Whether this is a personal access token of $userId (never true for a blank id). */
     public function isOwnedBy(string $userId): bool
     {
@@ -229,8 +253,13 @@ final readonly class MachineCredential
     {
         // A personal token's hash carries the mark, and only a personal token's does: an owner
         // written onto a service row, or a marked hash without an owner, verifies nothing.
-        $marked = str_starts_with($this->secretHash, self::ACCOUNT_HASH_MARK);
-        $hash = $marked ? substr($this->secretHash, strlen(self::ACCOUNT_HASH_MARK)) : $this->secretHash;
+        $mark = match (true) {
+            str_starts_with($this->secretHash, self::ACCOUNT_HASH_MARK) => self::ACCOUNT_HASH_MARK,
+            $this->getActId() !== null => self::hashForAct($this->getActId(), ''),
+            default => '',
+        };
+        $marked = $mark !== '';
+        $hash = substr($this->secretHash, strlen($mark));
         $verified = password_verify($rawSecret, $hash);
 
         return $verified && $marked === ($this->ownerUserId !== null);

@@ -10,6 +10,7 @@ use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Auth\MachineAuthHandler;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Auth\MachinePrincipal;
+use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
@@ -36,6 +37,8 @@ use Semitexa\Core\Tenant\TenantContextStoreInterface;
  */
 final class PersonalAccessTokenTest extends TestCase
 {
+    private const string ACT = '0123456789abcdef0123456789abcdef';
+
     #[Test]
     public function a_token_is_its_account_on_its_site_and_holds_only_mcp(): void
     {
@@ -181,6 +184,68 @@ final class PersonalAccessTokenTest extends TestCase
         self::assertCount(1, array_filter($events->seen, static fn (object $e): bool => $e instanceof MachineCredentialFirstUsed));
     }
 
+    /** A token issued while an owner acts as the account works as long as the act does, and is on its record. */
+    #[Test]
+    public function a_token_of_an_act_ends_with_the_act_and_every_request_is_recorded(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $issued = $issuer->issueForAct(self::ACT, 'alice', 'museum', 'support', new \DateTimeImmutable('+30 minutes'));
+        $accounts = ['alice' => new PatAccount('alice', 'museum')];
+        $acts = new PatActs([self::ACT => ['alice', 'museum']]);
+
+        self::assertSame(self::ACT, $issued->credential->getActId());
+        self::assertSame(['mcp'], $issued->credential->getScopes());
+        self::assertSame(self::ACT, $issued->credential->revoke()->recordUsage(new \DateTimeImmutable())->getActId(), 'the act stays with the token');
+        $result = $this->authenticate($store, $issued->token, 'museum', $accounts, acts: $acts);
+        self::assertTrue($result?->success);
+        self::assertSame('alice', $result->user instanceof MachinePrincipal ? $result->user->actingAccountId() : null);
+        self::assertSame([[self::ACT, 'POST /mcp']], $acts->done);
+
+        $acts->live = [self::ACT => ['alice', 'library']];
+        self::assertFalse($this->authenticate($store, $issued->token, 'museum', $accounts, acts: $acts)?->success, 'an act on another site');
+        self::assertFalse($this->authenticate($store, $issued->token, 'museum', $accounts, acts: new PatActs([]))?->success, 'the act ended');
+        self::assertFalse($this->authenticate($store, $issued->token, 'museum', $accounts)?->success, 'nothing knows the acts');
+        self::assertCount(1, $acts->done, 'a refused request is not recorded as done');
+    }
+
+    #[Test]
+    public function a_request_of_an_act_that_cannot_be_recorded_is_refused(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $issued = $issuer->issueForAct(self::ACT, 'alice', 'museum', 'support', new \DateTimeImmutable('+30 minutes'));
+        $acts = new PatActs([self::ACT => ['alice', 'museum']], fail: true);
+
+        self::assertFalse($this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], acts: $acts)?->success);
+        self::assertNull($store->findById($issued->credential->getId())?->getLastUsedAt());
+    }
+
+    #[Test]
+    public function the_account_s_own_token_asks_no_act_and_an_act_cannot_be_taken_off_one(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $acts = new PatActs([]);
+        $own = $issuer->issueForAccount('alice', 'museum', 'claude desktop');
+        self::assertNull($own->credential->getActId());
+        self::assertTrue($this->authenticate($store, $own->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], acts: $acts)?->success);
+        self::assertSame([], $acts->done);
+
+        $issued = $issuer->issueForAct(self::ACT, 'alice', 'museum', 'support', new \DateTimeImmutable('+30 minutes'));
+        $secret = substr($issued->token, strlen($issued->credential->getId()) + 1);
+        $stored = $issued->credential->getSecretHash();
+        self::assertTrue($issued->credential->verifySecret($secret));
+        self::assertFalse(password_verify($secret, $stored), 'a release without acts refuses it');
+        self::assertFalse((new MachineCredential(id: 'c', clientName: 'n', secretHash: $stored))->verifySecret($secret), 'an act without an account');
+
+        foreach (['', 'a$b', 'x y', "a\n"] as $bad) {
+            try {
+                $issuer->issueForAct($bad, 'alice', 'museum', 'support', new \DateTimeImmutable('+30 minutes'));
+                self::fail('issued for ' . json_encode($bad));
+            } catch (\InvalidArgumentException $e) {
+                self::assertSame('Not an act id.', $e->getMessage());
+            }
+        }
+    }
+
     /** A listener that fails never costs the one-time token (review, api#48). */
     #[Test]
     public function a_failing_listener_still_returns_the_token(): void
@@ -214,13 +279,16 @@ final class PersonalAccessTokenTest extends TestCase
     }
 
     /** @param array<string, AuthenticatableInterface>|null $accounts null = no user provider */
-    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null): ?AuthResult
+    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null): ?AuthResult
     {
         $handler = new MachineAuthHandler();
         (new \ReflectionProperty($handler, 'credentials'))->setValue($handler, $store);
         (new \ReflectionProperty($handler, 'tenantContextStore'))->setValue($handler, new PatTenantStore(new PatTenantContext($tenant)));
         if ($accounts !== null) {
             (new \ReflectionProperty($handler, 'users'))->setValue($handler, new PatUsers($accounts));
+        }
+        if ($acts !== null) {
+            (new \ReflectionProperty($handler, 'acts'))->setValue($handler, $acts);
         }
         if ($events !== null) {
             (new \ReflectionProperty($handler, 'events'))->setValue($handler, $events);
@@ -256,6 +324,28 @@ final class PatEvents implements EventDispatcherInterface
 
     public function addPostDispatchHook(callable $hook): void
     {
+    }
+}
+
+final class PatActs implements ActAccessInterface
+{
+    /** @var list<array{string, string}> */
+    public array $done = [];
+
+    /** @param array<string, array{string, string}> $live act => [account, site] */
+    public function __construct(public array $live, private bool $fail = false) {}
+
+    public function isLive(string $actId, string $accountId, string $tenantId, \DateTimeImmutable $now): bool
+    {
+        return ($this->live[$actId] ?? null) === [$accountId, $tenantId];
+    }
+
+    public function record(string $actId, string $action, \DateTimeImmutable $now): void
+    {
+        if ($this->fail) {
+            throw new \RuntimeException('the store is down');
+        }
+        $this->done[] = [$actId, $action];
     }
 }
 
