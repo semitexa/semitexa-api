@@ -216,7 +216,9 @@ final class PersonalAccessTokenTest extends TestCase
         $acts = new PatActs([self::ACT => ['alice', 'museum']], fail: true);
 
         self::assertFalse($this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], acts: $acts)?->success);
-        self::assertNull($store->findById($issued->credential->getId())?->getLastUsedAt());
+        $kept = $store->findById($issued->credential->getId());
+        self::assertNotNull($kept);
+        self::assertNull($kept->getLastUsedAt());
     }
 
     #[Test]
