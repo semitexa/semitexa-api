@@ -197,19 +197,19 @@ final class MachineAuthHandler implements AuthHandlerInterface
     /** Why a token issued for an act cannot be used now; null once the act is live and this request is on its record. */
     private function whyTheActDoesNotAllow(string $actId, string $account, string $site, object $payload, \DateTimeImmutable $now): ?string
     {
-        if (!isset($this->acts) || !$this->acts->isLive($actId, $account, $site, $now)) {
+        if (!isset($this->acts)) {
             return 'The sign-in this token was issued for has ended.';
         }
         $request = self::request($payload);
         try {
-            $this->acts->record($actId, $request === null ? 'token' : $request->getMethod() . ' ' . $request->getPath(), $now);
+            $admitted = $this->acts->admit($actId, $account, $site, $request === null ? 'token' : $request->getMethod() . ' ' . $request->getPath(), $now);
         } catch (\Throwable $e) {
             StaticLoggerBridge::error('api', 'A request made while acting as a user could not be recorded and was refused.', ['act' => $actId, 'error' => $e->getMessage()]);
 
             return 'This request could not be recorded.';
         }
 
-        return null;
+        return $admitted ? null : 'The sign-in this token was issued for has ended.';
     }
 
     /**

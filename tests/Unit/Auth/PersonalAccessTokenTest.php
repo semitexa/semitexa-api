@@ -352,17 +352,17 @@ final class PatActs implements ActAccessInterface
     /** @param array<string, array{string, string}> $live act => [account, site] */
     public function __construct(public array $live, private bool $fail = false) {}
 
-    public function isLive(string $actId, string $accountId, string $tenantId, \DateTimeImmutable $now): bool
-    {
-        return ($this->live[$actId] ?? null) === [$accountId, $tenantId];
-    }
-
-    public function record(string $actId, string $action, \DateTimeImmutable $now): void
+    public function admit(string $actId, string $accountId, string $tenantId, string $action, \DateTimeImmutable $now): bool
     {
         if ($this->fail) {
             throw new \RuntimeException('the store is down');
         }
+        if (($this->live[$actId] ?? null) !== [$accountId, $tenantId]) {
+            return false;
+        }
         $this->done[] = [$actId, $action];
+
+        return true;
     }
 }
 

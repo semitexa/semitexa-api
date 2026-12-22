@@ -11,12 +11,11 @@ namespace Semitexa\Api\Domain\Contract;
  */
 interface ActAccessInterface
 {
-    /** Whether the act is under way as this account on this site. False also when that cannot be read. */
-    public function isLive(string $actId, string $accountId, string $tenantId, \DateTimeImmutable $now): bool;
-
     /**
-     * Put on the act's record what is about to be done under it. It throws when it cannot, and the
-     * request is refused: nothing is done in a user's name without a record.
+     * Lets one request through, by putting $action on the record of the act while it is under way
+     * as this account on this site: the write itself finds the act live, so none is recorded, or
+     * let through, after its end. False when the act is not live, and when that cannot be read or
+     * written: nothing is done in a user's name without a record. It may throw for the latter.
      */
-    public function record(string $actId, string $action, \DateTimeImmutable $now): void;
+    public function admit(string $actId, string $accountId, string $tenantId, string $action, \DateTimeImmutable $now): bool;
 }
