@@ -132,7 +132,8 @@ final class OAuthTokenRacesMysqlTest extends TestCase
                     });
                 } catch (\Throwable $e) {
                     $orders[] = $e->getMessage();
-                    $used->push(false);
+                    // Not if it is full: the other side has its answer, or no longer waits for one.
+                    $used->push(false, 0.001);
                 } finally {
                     $both->done();
                 }
