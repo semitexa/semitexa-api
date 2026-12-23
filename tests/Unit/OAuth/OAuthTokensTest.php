@@ -10,7 +10,9 @@ use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthAuthorizationCodeRepository;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthGrantRepository;
+use Semitexa\Api\Application\Handler\PayloadHandler\OAuthRevokeHandler;
 use Semitexa\Api\Application\Handler\PayloadHandler\OAuthTokenHandler;
+use Semitexa\Api\Application\Payload\Request\OAuthRevokePayload;
 use Semitexa\Api\Application\Payload\Request\OAuthTokenPayload;
 use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
 use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
@@ -354,6 +356,62 @@ final class OAuthTokensTest extends TestCase
         $response = $this->post($form);
         self::assertSame($error, $this->body($response)['error'] ?? null);
         self::assertSame($error === 'invalid_client' ? 401 : 400, $response->getStatusCode());
+    }
+
+    /** RFC 7009 (O6): either token ends the whole connection, and what is not this application's is not told apart. */
+    #[Test]
+    public function an_application_gives_its_connection_back_with_either_token(): void
+    {
+        foreach (['access_token', 'refresh_token'] as $kind) {
+            $issued = $this->body($this->post($this->codeForm($this->code())));
+            $before = $this->journal->count();
+            foreach ([
+                'another application' => ['token' => $issued[$kind], 'client_id' => self::OTHER_CLIENT],
+                'the grant\'s key with another end' => ['token' => substr($issued['refresh_token'], 0, -43) . str_repeat('A', 43), 'client_id' => self::CLIENT],
+                'a token nobody was given' => ['token' => 'smx_oat_nothing', 'client_id' => self::CLIENT],
+            ] as $whose => $form) {
+                $answer = $this->revoke($form);
+                self::assertSame([200, '[]'], [$answer->getStatusCode(), $answer->getContent()], $whose);
+                self::assertTrue($this->use($issued['access_token'])?->success, $whose);
+            }
+
+            $answer = $this->revoke(['token' => $issued[$kind], 'client_id' => self::CLIENT, 'token_type_hint' => 'nonsense']);
+            self::assertSame([200, '[]', 'no-store'], [$answer->getStatusCode(), $answer->getContent(), $answer->getHeaders()['Cache-Control'] ?? null], $kind);
+            self::assertFalse($this->use($issued['access_token'])?->success, $kind);
+            self::assertNull($this->refreshed($issued['refresh_token'], new \DateTimeImmutable()), $kind);
+            self::assertSame(200, $this->revoke(['token' => $issued[$kind], 'client_id' => self::CLIENT])->getStatusCode(), 'again');
+            self::assertSame([MachineCredentialRevoked::class], array_map(static fn (object $e): string => $e::class, array_slice($this->journal->getArrayCopy(), $before)), 'told once');
+        }
+    }
+
+    #[Test]
+    public function a_token_of_another_site_and_a_request_without_one_end_nothing(): void
+    {
+        $issued = $this->body($this->post($this->codeForm($this->code())));
+        foreach (['access_token', 'refresh_token'] as $kind) {
+            $this->tokens->revokeByToken($issued[$kind], self::CLIENT, 'other', new \DateTimeImmutable());
+        }
+        foreach ([[], ['token' => $issued['access_token']], ['client_id' => self::CLIENT]] as $form) {
+            $answer = $this->revoke($form);
+            self::assertSame([400, 'invalid_request'], [$answer->getStatusCode(), $this->body($answer)['error']]);
+        }
+        self::assertSame(1, $this->grantsWhere('revoked_at IS NULL'), 'it stands');
+        self::assertTrue($this->use($issued['access_token'])?->success);
+
+        putenv(OAuthIssuer::ENABLE . '=off');
+        self::assertSame(404, $this->revoke(['token' => $issued['access_token'], 'client_id' => self::CLIENT])->getStatusCode());
+        self::assertSame(1, $this->grantsWhere('revoked_at IS NULL'), 'it stands');
+    }
+
+    /** @param array<string, string> $form */
+    private function revoke(array $form): ResourceResponse
+    {
+        $handler = new OAuthRevokeHandler();
+        self::set($handler, 'request', new Request('POST', '/oauth/revoke', ['Host' => 'shop.example'], [], $form, [], []));
+        self::set($handler, 'tokens', $this->tokens);
+        self::set($handler, 'limiter', $this->limiter);
+
+        return $handler->handle(new OAuthRevokePayload(), new ResourceResponse());
     }
 
     /** @param array<string, string> $form */
