@@ -67,6 +67,22 @@ final class MachineCredentialIssuer
      */
     public function issueForAccount(string $ownerUserId, string $tenantId, string $name, ?\DateTimeImmutable $expiresAt = null): IssuedMachineCredential
     {
+        return $this->personal($ownerUserId, $tenantId, $name, $expiresAt, null);
+    }
+
+    /**
+     * A token for an owner acting as $accountId: what issueForAccount() gives, but it works only
+     * while the act does ({@see \Semitexa\Api\Domain\Contract\ActAccessInterface}) and never past
+     * $endsAt, and what it asks for goes on the act's record. No event tells of it: the account's
+     * journal would say the account made a token.
+     */
+    public function issueForAct(string $actId, string $accountId, string $tenantId, string $name, \DateTimeImmutable $endsAt): IssuedMachineCredential
+    {
+        return $this->personal($accountId, $tenantId, $name, $endsAt, $actId);
+    }
+
+    private function personal(string $ownerUserId, string $tenantId, string $name, ?\DateTimeImmutable $expiresAt, ?string $actId): IssuedMachineCredential
+    {
         $ownerUserId = trim($ownerUserId);
         $tenantId = trim($tenantId);
         $name = trim($name);
@@ -84,7 +100,7 @@ final class MachineCredentialIssuer
         $credential = new MachineCredential(
             id: Uuid7::generate(),
             clientName: $name,
-            secretHash: MachineCredential::ACCOUNT_HASH_MARK . self::hash($secret),
+            secretHash: $actId === null ? MachineCredential::ACCOUNT_HASH_MARK . self::hash($secret) : MachineCredential::hashForAct($actId, self::hash($secret)),
             scopes: [self::ACCOUNT_SCOPE],
             tenantId: $tenantId,
             expiresAt: $expiresAt,
@@ -146,21 +162,21 @@ final class MachineCredentialIssuer
 
     private function issued(MachineCredential $credential): void
     {
-        $this->notify(new MachineCredentialIssued($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+        $this->notify($credential, new MachineCredentialIssued($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
     }
 
     private function notifyRevoked(MachineCredential $credential): void
     {
-        $this->notify(new MachineCredentialRevoked($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
+        $this->notify($credential, new MachineCredentialRevoked($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
     }
 
     /**
      * A listener that fails never undoes the change it was told about: the token was saved
      * and is shown once, the revoke holds (review, api#48). The failure is logged.
      */
-    private function notify(object $event): void
+    private function notify(MachineCredential $credential, object $event): void
     {
-        if (!isset($this->events)) {
+        if (!isset($this->events) || $credential->getActId() !== null) {
             return;
         }
         try {

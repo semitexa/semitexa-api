@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Auth;
 
+use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
@@ -57,6 +58,10 @@ final class MachineAuthHandler implements AuthHandlerInterface
      */
     #[InjectAsReadonly(optional: true)]
     protected UserProviderInterface $users;
+
+    /** Optional: without it a token issued for an act (an owner acting as a user) never authenticates. */
+    #[InjectAsReadonly(optional: true)]
+    protected ActAccessInterface $acts;
 
     /** Optional: journals a token's first use. */
     #[InjectAsReadonly(optional: true)]
@@ -122,6 +127,11 @@ final class MachineAuthHandler implements AuthHandlerInterface
             return AuthResult::failed($reason);
         }
 
+        $act = $credential->getActId();
+        if ($act !== null && ($reason = $this->whyTheActDoesNotAllow($act, (string) $owner, (string) $boundTo, $payload, $now)) !== null) {
+            return AuthResult::failed($reason);
+        }
+
         $firstUse = $credential->getFirstUsedAt() === null;
 
         // Only the audit columns: writing the whole row read before the
@@ -134,7 +144,7 @@ final class MachineAuthHandler implements AuthHandlerInterface
             $this->credentials->update($credential);
         }
 
-        if ($firstUse) {
+        if ($firstUse && $act === null) {
             $this->reportFirstUse($credential, $now);
         }
 
@@ -184,6 +194,24 @@ final class MachineAuthHandler implements AuthHandlerInterface
         return null;
     }
 
+    /** Why a token issued for an act cannot be used now; null once the act is live and this request is on its record. */
+    private function whyTheActDoesNotAllow(string $actId, string $account, string $site, object $payload, \DateTimeImmutable $now): ?string
+    {
+        if (!isset($this->acts)) {
+            return 'The sign-in this token was issued for has ended.';
+        }
+        $request = self::request($payload);
+        try {
+            $admitted = $this->acts->admit($actId, $account, $site, $request === null ? 'token' : $request->getMethod() . ' ' . $request->getPath(), $now);
+        } catch (\Throwable $e) {
+            StaticLoggerBridge::error('api', 'A request made while acting as a user could not be recorded and was refused.', ['act' => $actId, 'error' => $e->getMessage()]);
+
+            return 'This request could not be recorded.';
+        }
+
+        return $admitted ? null : 'The sign-in this token was issued for has ended.';
+    }
+
     /**
      * A hash of the algorithm and default cost machine secrets are stored with
      * (Argon2id, see MachineCredential), so verifying against it costs what a
@@ -207,6 +235,17 @@ final class MachineAuthHandler implements AuthHandlerInterface
     }
 
     /**
+     * AuthBootstrapper passes the payload object, not the raw Request: read the active one from
+     * CurrentRequestStore, or from a legacy payload that carries its own.
+     */
+    private static function request(object $payload): ?Request
+    {
+        $request = method_exists($payload, 'getHttpRequest') ? $payload->getHttpRequest() : null;
+
+        return $request instanceof Request ? $request : \Semitexa\Core\Lifecycle\CurrentRequestStore::get();
+    }
+
+    /**
      * Extract credentialId and rawSecret from the Authorization header.
      * Expects format: "Bearer {id}:{secret}"
      *
@@ -217,15 +256,8 @@ final class MachineAuthHandler implements AuthHandlerInterface
      */
     private function extractToken(object $payload): ?array
     {
-        // AuthBootstrapper passes the payload object, not the raw Request.
-        // Read the active Request from CurrentRequestStore (canonical
-        // mechanism); fall back to setHttpRequest() for legacy payloads
-        // that opt into the per-payload convention.
-        $request = method_exists($payload, 'getHttpRequest') ? $payload->getHttpRequest() : null;
-        if (!$request instanceof Request) {
-            $request = \Semitexa\Core\Lifecycle\CurrentRequestStore::get();
-        }
-        if (!$request instanceof Request) {
+        $request = self::request($payload);
+        if ($request === null) {
             return null;
         }
 
