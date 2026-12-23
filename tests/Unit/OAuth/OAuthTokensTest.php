@@ -1,0 +1,421 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Tests\Unit\OAuth;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\TestCase;
+use Semitexa\Api\Application\Db\MySQL\Repository\OAuthAuthorizationCodeRepository;
+use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
+use Semitexa\Api\Application\Db\MySQL\Repository\OAuthGrantRepository;
+use Semitexa\Api\Application\Handler\PayloadHandler\OAuthTokenHandler;
+use Semitexa\Api\Application\Payload\Request\OAuthTokenPayload;
+use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
+use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
+use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizationCodes;
+use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeRequest;
+use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
+use Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused;
+use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
+use Semitexa\Api\Auth\MachinePrincipal;
+use Semitexa\Api\Auth\OAuthAccessTokenHandler;
+use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
+use Semitexa\Api\Domain\Model\OAuthClient;
+use Semitexa\Auth\Domain\Contract\UserProviderInterface;
+use Semitexa\Core\Auth\AuthenticatableInterface;
+use Semitexa\Core\Auth\AuthResult;
+use Semitexa\Core\Auth\Event\MachineCredentialIssued;
+use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
+use Semitexa\Core\Auth\Event\UserDeleted;
+use Semitexa\Core\Auth\Event\UserPasswordReset;
+use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Http\Response\ResourceResponse;
+use Semitexa\Core\RateLimit\InMemoryRateLimitStore;
+use Semitexa\Core\RateLimit\RateLimiter;
+use Semitexa\Core\RateLimit\RateLimitStorage;
+use Semitexa\Core\Request;
+use Semitexa\Orm\Domain\Model\ConnectionConfig;
+use Semitexa\Orm\OrmManager;
+
+/** A code becomes a grant with tokens; one revoked row ends them all (O5). */
+final class OAuthTokensTest extends TestCase
+{
+    private const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+    private const RESOURCE = 'https://shop.example/mcp';
+    private const CLIENT = '0193e9a0-0000-7000-8000-000000000001';
+    private const OTHER_CLIENT = '0193e9a0-0000-7000-8000-000000000002';
+    // RFC 7636 Appendix B.
+    private const VERIFIER = 'dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk';
+    private const CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+
+    /** @var array<string, string|false> */
+    private array $saved = [];
+
+    private OrmManager $orm;
+
+    private OAuthClientRepository $clients;
+
+    private OAuthAuthorizationCodes $codes;
+
+    private OAuthTokens $tokens;
+
+    private RateLimiter $limiter;
+
+    /** @var \ArrayObject<int, object> */
+    private \ArrayObject $journal;
+
+    protected function setUp(): void
+    {
+        foreach ([OAuthIssuer::ENABLE => 'on', 'APP_URL' => 'https://shop.example'] as $key => $value) {
+            $this->saved[$key] = getenv($key);
+            putenv("{$key}={$value}");
+        }
+        $this->orm = new OrmManager(config: new ConnectionConfig(driver: 'sqlite', sqliteMemory: true));
+        foreach ([
+            'api_oauth_clients (id BLOB PRIMARY KEY, tenant_id VARCHAR(64), client_name VARCHAR(255) NULL, redirect_uris_json TEXT, created_at DATETIME, last_used_at DATETIME NULL)',
+            'api_oauth_codes (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), account_id VARCHAR(64), redirect_uri VARCHAR(2000),
+                code_challenge VARCHAR(128), resource VARCHAR(2000), scope VARCHAR(255), expires_at DATETIME, created_at DATETIME, redeemed_at DATETIME NULL)',
+            'api_oauth_grants (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, refresh_key_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), client_name VARCHAR(255), account_id VARCHAR(64),
+                resource VARCHAR(2000), scope VARCHAR(255), created_at DATETIME, last_used_at DATETIME NULL, revoked_at DATETIME NULL)',
+            'api_oauth_tokens (id BLOB PRIMARY KEY, grant_id VARCHAR(36), kind VARCHAR(8), token_hash VARCHAR(64) UNIQUE, expires_at DATETIME, created_at DATETIME, used_at DATETIME NULL)',
+        ] as $table) {
+            $this->orm->getAdapter()->execute('CREATE TABLE ' . $table);
+        }
+        $this->clients = new OAuthClientRepository();
+        $codeRows = new OAuthAuthorizationCodeRepository();
+        $grants = new OAuthGrantRepository();
+        foreach ([$this->clients, $codeRows, $grants] as $repository) {
+            self::set($repository, 'orm', $this->orm);
+        }
+        $this->codes = new OAuthAuthorizationCodes();
+        self::set($this->codes, 'codes', $codeRows);
+        self::set($this->codes, 'clients', $this->clients);
+        $this->journal = new \ArrayObject();
+        $this->tokens = new OAuthTokens();
+        self::set($this->tokens, 'codes', $this->codes);
+        self::set($this->tokens, 'codeRows', $codeRows);
+        self::set($this->tokens, 'grants', $grants);
+        self::set($this->tokens, 'events', new OAuthJournal($this->journal));
+        foreach ([self::CLIENT => 'Claude', self::OTHER_CLIENT => 'Other'] as $id => $name) {
+            $this->clients->save(new OAuthClient($id, 'default', $name, [self::CLAUDE], new \DateTimeImmutable()));
+        }
+        $storage = new RateLimitStorage();
+        $storage->use(new InMemoryRateLimitStore());
+        $this->limiter = new RateLimiter();
+        self::set($this->limiter, 'storage', $storage);
+        self::set($this->limiter, 'request', new Request('POST', '/oauth/token', [], [], [], ['remote_addr' => '198.51.100.7'], []));
+    }
+
+    protected function tearDown(): void
+    {
+        $this->orm->shutdown();
+        foreach ($this->saved as $key => $value) {
+            putenv($value === false ? $key : "{$key}={$value}");
+        }
+    }
+
+    /** Review, api#57: a list that could not be read for the journal left every grant standing. */
+    #[Test]
+    public function the_grants_end_even_when_they_cannot_be_listed_for_the_journal(): void
+    {
+        $now = new \DateTimeImmutable();
+        $grants = $this->createMock(OAuthGrantRepositoryInterface::class);
+        $grants->method('findStandingOf')->willThrowException(new \RuntimeException('Lock wait timeout exceeded'));
+        $grants->expects(self::once())->method('revokeAllOf')->with('alice', $now);
+        self::set($this->tokens, 'grants', $grants);
+
+        $this->expectExceptionMessage('Lock wait timeout exceeded');
+        $this->tokens->revokeAllOf('alice', $now);
+    }
+
+    #[Test]
+    public function a_code_becomes_tokens_that_act_as_the_member_at_the_resource_alone(): void
+    {
+        $response = $this->post($this->codeForm($this->code()));
+        self::assertSame(200, $response->getStatusCode());
+        self::assertSame('no-store', $response->getHeaders()['Cache-Control'] ?? null);
+        $body = $this->body($response);
+        self::assertSame(['Bearer', 3600, 'mcp'], [$body['token_type'], $body['expires_in'], $body['scope']]);
+        $access = $body['access_token'];
+
+        $result = $this->use($access);
+        self::assertTrue($result?->success);
+        $principal = $result->user;
+        self::assertInstanceOf(MachinePrincipal::class, $principal);
+        self::assertSame('alice', $principal->actingAccountId());
+
+        self::assertFalse($this->use($access, path: '/api/orders')?->success, 'another route of the site');
+        self::assertFalse($this->use($access, host: 'other.example')?->success, 'another host');
+        self::assertNull($this->use($body['refresh_token']), 'a refresh token opens nothing');
+        self::assertFalse($this->use($access, account: null)?->success, 'the account was disabled');
+        self::assertFalse($this->use($access, account: new OAuthMember('alice', 'other-site'))?->success, 'an account of another site');
+        putenv(OAuthIssuer::ENABLE . '=off');
+        self::assertFalse($this->use($access)?->success, 'the server was switched off');
+        self::assertSame(404, $this->post([])->getStatusCode());
+        self::assertNull($this->use('0193e9a0-0000-7000-8000-000000000009:secret'), 'a personal token is another handler\'s');
+
+        self::assertSame([MachineCredentialIssued::class], array_map(get_class(...), $this->journal->getArrayCopy()));
+        $stored = json_encode($this->orm->getAdapter()->query('SELECT token_hash, kind FROM api_oauth_tokens')->fetchAll(), JSON_THROW_ON_ERROR);
+        self::assertStringContainsString(hash('sha256', $access), $stored);
+        self::assertStringNotContainsString($access, $stored);
+    }
+
+    #[Test]
+    public function a_code_used_twice_ends_what_it_granted(): void
+    {
+        $code = $this->code();
+        $access = $this->body($this->post($this->codeForm($code)))['access_token'];
+        self::assertTrue($this->use($access)?->success);
+
+        $this->assertRefused('invalid_grant', $this->codeForm($code));
+        self::assertFalse($this->use($access)?->success);
+        self::assertInstanceOf(MachineCredentialRevoked::class, $this->journal[1] ?? null);
+    }
+
+    /** Review, api#57: the code was spent though its grant was not stored, and the retry was refused. */
+    #[Test]
+    public function a_code_whose_grant_could_not_be_stored_can_be_tried_again(): void
+    {
+        $code = $this->code();
+        $this->orm->getAdapter()->execute("CREATE TRIGGER full BEFORE INSERT ON api_oauth_tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        try {
+            $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, new \DateTimeImmutable());
+            $failure = null;
+        } catch (\Throwable $e) {
+            $failure = $e->getMessage();
+        } finally {
+            $this->orm->getAdapter()->execute('DROP TRIGGER full');
+        }
+        self::assertStringContainsString('disk full', (string) $failure);
+
+        self::assertSame(200, $this->post($this->codeForm($code))->getStatusCode());
+        self::assertSame([1, 2], [$this->rows('api_oauth_grants'), $this->rows('api_oauth_tokens')]);
+    }
+
+    /** @return iterable<string, array{array<string, string|null>, string}> */
+    public static function badCodeRequests(): iterable
+    {
+        yield 'another verifier' => [['code_verifier' => str_repeat('a', 43)], 'invalid_grant'];
+        yield 'no verifier' => [['code_verifier' => null], 'invalid_request'];
+        yield 'another client' => [['client_id' => self::OTHER_CLIENT], 'invalid_grant'];
+        yield 'an unknown client' => [['client_id' => 'nobody'], 'invalid_client'];
+        yield 'another redirect' => [['redirect_uri' => self::CLAUDE . '/x'], 'invalid_grant'];
+        yield 'another resource' => [['resource' => 'https://other.example/mcp'], 'invalid_grant'];
+        yield 'no resource' => [['resource' => null], 'invalid_request'];
+        yield 'another grant type' => [['grant_type' => 'password'], 'unsupported_grant_type'];
+        yield 'an unknown code' => [['code' => 'nope'], 'invalid_grant'];
+    }
+
+    /** @param array<string, string|null> $change */
+    #[Test]
+    #[DataProvider('badCodeRequests')]
+    public function a_code_is_exchanged_only_as_it_was_asked_for(array $change, string $error): void
+    {
+        $this->assertRefused($error, array_filter([...$this->codeForm($this->code()), ...$change], static fn (?string $v): bool => $v !== null));
+        self::assertSame(0, $this->rows('api_oauth_tokens'));
+    }
+
+    #[Test]
+    public function a_refresh_token_is_renewed_once_and_a_copy_used_later_ends_the_grant(): void
+    {
+        $now = new \DateTimeImmutable();
+        $first = $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+
+        // Another client's, or another site's, request does not spend it.
+        foreach ([[self::OTHER_CLIENT, 'default', null], [self::CLIENT, 'other-site', null], [self::CLIENT, 'default', 'https://shop.example/api']] as [$client, $tenant, $resource]) {
+            self::assertNull($this->refreshed($first->refreshToken, $now, $client, $tenant, $resource));
+        }
+        self::assertNull($this->refreshed($first->accessToken, $now), 'an access token renews nothing');
+
+        $second = $this->refreshed($first->refreshToken, $now->modify('+50 minutes'), resource: self::RESOURCE);
+        self::assertNotNull($second);
+        // The answer was lost and the client asks again at once.
+        $retried = $this->refreshed($first->refreshToken, $now->modify('+50 minutes 20 seconds'));
+        self::assertNotNull($retried);
+        self::assertNotSame($second->accessToken, $retried->accessToken);
+        self::assertNotNull($this->tokens->accessTo($second->accessToken, 'default', self::RESOURCE, $now->modify('+51 minutes')));
+
+        self::assertNull($this->refreshed($first->refreshToken, $now->modify('+52 minutes')), 'a copy');
+        foreach ([$first, $second, $retried] as $issued) {
+            self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now->modify('+52 minutes')));
+            self::assertNull($this->refreshed($issued->refreshToken, $now->modify('+52 minutes')));
+        }
+    }
+
+    /** Review, api#57: the copy comes after the code's row is cleared away, or after the token's own expiry. */
+    #[Test]
+    public function a_late_copy_of_a_code_or_of_a_spent_refresh_token_still_ends_the_grant(): void
+    {
+        foreach (['code', 'refresh token'] as $copied) {
+            $now = new \DateTimeImmutable();
+            $code = $this->code($now);
+            $first = $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+            $renewed = $this->refreshed($first->refreshToken, $now->modify('+29 days'));
+            self::assertNotNull($renewed);
+            $renewed = $this->refreshed($renewed->refreshToken, $now->modify('+58 days'));
+            self::assertNotNull($renewed);
+            $late = $now->modify('+80 days');
+            // Another connection's exchange clears away what expired.
+            $this->tokens->fromCode($this->code($late), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
+            self::assertSame(2, $this->grantsWhere('revoked_at IS NULL'), 'cleaning up kept the grant in use');
+            if ($copied === 'code') {
+                try {
+                    $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
+                    self::fail('exchanged again');
+                } catch (OAuthTokenRefused $e) {
+                    self::assertSame('Unknown authorization code.', $e->getMessage());
+                }
+            } else {
+                self::assertNull($this->refreshed($first->refreshToken, $late));
+            }
+            self::assertNull($this->refreshed($renewed->refreshToken, $late), $copied);
+            self::assertSame([1, 1], [$this->grantsWhere('revoked_at IS NULL'), $this->grantsWhere('revoked_at IS NOT NULL')], $copied);
+            $this->orm->getAdapter()->execute('DELETE FROM api_oauth_grants');
+        }
+    }
+
+    #[Test]
+    public function tokens_expire_and_are_cleared_away_with_their_grant(): void
+    {
+        $now = new \DateTimeImmutable();
+        $issued = $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+        self::assertNotNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now->modify('+59 minutes')));
+        self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now->modify('+3600 seconds')));
+        self::assertNull($this->refreshed($issued->refreshToken, $now->modify('+2592000 seconds')));
+
+        $later = $now->modify('+32 days');
+        $this->tokens->fromCode($this->code($later), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $later);
+        self::assertSame([1, 2], [
+            $this->rows('api_oauth_grants'),
+            $this->rows('api_oauth_tokens'),
+        ]);
+    }
+
+    #[Test]
+    public function a_reset_password_and_a_deleted_account_end_the_grants(): void
+    {
+        foreach ([[new RevokeResetAccountTokensListener(), new UserPasswordReset('alice'), 1], [new RevokeDeletedAccountTokensListener(), new UserDeleted('alice'), 0]] as [$listener, $event, $journaled]) {
+            $now = new \DateTimeImmutable();
+            $issued = $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+            $this->journal->exchangeArray([]);
+            $pending = $this->code();
+            self::set($listener, 'credentials', $this->createStub(MachineCredentialRepositoryInterface::class));
+            self::set($listener, 'oauth', $this->tokens);
+            $listener->handle($event);
+
+            self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now), $event::class);
+            self::assertNull($this->refreshed($issued->refreshToken, $now), $event::class);
+            self::assertCount($journaled, $this->journal, $event::class);
+            $this->assertRefused('invalid_grant', $this->codeForm($pending));
+        }
+    }
+
+    private function refreshed(string $token, \DateTimeImmutable $at, string $client = self::CLIENT, string $tenant = 'default', ?string $resource = null): ?\Semitexa\Api\Application\Service\OAuth\IssuedOAuthTokens
+    {
+        try {
+            return $this->tokens->refresh($token, $client, $tenant, $resource, $at);
+        } catch (OAuthTokenRefused) {
+            return null;
+        }
+    }
+
+    private function grantsWhere(string $condition): int
+    {
+        return count($this->orm->getAdapter()->query('SELECT id FROM api_oauth_grants WHERE ' . $condition)->fetchAll());
+    }
+
+    private function rows(string $table): int
+    {
+        return count($this->orm->getAdapter()->query('SELECT id FROM ' . $table)->rows);
+    }
+
+    private function client(): OAuthClient
+    {
+        return $this->clients->findForTenant(self::CLIENT, 'default') ?? self::fail('no client');
+    }
+
+    private function code(?\DateTimeImmutable $at = null): string
+    {
+        return $this->codes->issue(new OAuthAuthorizeRequest($this->client(), 'default', self::CLAUDE, self::CHALLENGE, self::RESOURCE, 'mcp', null), 'alice', $at ?? new \DateTimeImmutable());
+    }
+
+    /** @return array<string, string> */
+    private function codeForm(string $code): array
+    {
+        return ['grant_type' => 'authorization_code', 'code' => $code, 'client_id' => self::CLIENT, 'redirect_uri' => self::CLAUDE, 'resource' => self::RESOURCE, 'code_verifier' => self::VERIFIER];
+    }
+
+    /** @param array<string, string> $form */
+    private function assertRefused(string $error, array $form): void
+    {
+        $response = $this->post($form);
+        self::assertSame($error, $this->body($response)['error'] ?? null);
+        self::assertSame($error === 'invalid_client' ? 401 : 400, $response->getStatusCode());
+    }
+
+    /** @param array<string, string> $form */
+    private function post(array $form): ResourceResponse
+    {
+        $handler = new OAuthTokenHandler();
+        self::set($handler, 'request', new Request('POST', '/oauth/token', ['Host' => 'shop.example'], [], $form, [], []));
+        self::set($handler, 'clients', $this->clients);
+        self::set($handler, 'tokens', $this->tokens);
+        self::set($handler, 'limiter', $this->limiter);
+
+        return $handler->handle(new OAuthTokenPayload(), new ResourceResponse());
+    }
+
+    /** @return array<string, string> */
+    private function body(ResourceResponse $response): array
+    {
+        /** @var array<string, string> $body */
+        $body = json_decode($response->getContent(), true, 8, JSON_THROW_ON_ERROR);
+
+        return $body;
+    }
+
+    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default')): ?AuthResult
+    {
+        $handler = new OAuthAccessTokenHandler();
+        self::set($handler, 'tokens', $this->tokens);
+        self::set($handler, 'users', new OAuthMembers($account));
+
+        return $handler->handle(new class (new Request('POST', $path, ['Host' => $host, 'Authorization' => 'Bearer ' . $token], [], [], [], [])) {
+            public function __construct(private readonly Request $request) {}
+            public function getHttpRequest(): Request { return $this->request; }
+        });
+    }
+
+    private static function set(object $service, string $property, mixed $value): void
+    {
+        (new \ReflectionProperty($service, $property))->setValue($service, $value);
+    }
+}
+
+final readonly class OAuthMember implements AuthenticatableInterface
+{
+    public function __construct(private string $id, private string $tenantId) {}
+    public function getId(): string { return $this->id; }
+    public function getAuthIdentifier(): string { return $this->id; }
+    public function getAuthIdentifierName(): string { return 'id'; }
+    public function getTenantId(): string { return $this->tenantId; }
+}
+
+final readonly class OAuthMembers implements UserProviderInterface
+{
+    public function __construct(private ?AuthenticatableInterface $member) {}
+    public function findById(string $id): ?AuthenticatableInterface { return $this->member; }
+}
+
+final class OAuthJournal implements EventDispatcherInterface
+{
+    /** @param \ArrayObject<int, object> $seen */
+    public function __construct(private readonly \ArrayObject $seen) {}
+    /** @param array<string, mixed> $payload */
+    public function create(string $eventClass, array $payload): object { throw new \LogicException('Not used.'); }
+    public function dispatch(object $event): void { $this->seen->append($event); }
+    public function addPostDispatchHook(callable $hook): void {}
+}

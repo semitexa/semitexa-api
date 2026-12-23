@@ -123,7 +123,7 @@ final class MachineAuthHandler implements AuthHandlerInterface
         // A personal access token is its account, no more: a disabled or deleted account,
         // one the provider cannot find, or one of another site, ends what it can do at once.
         $owner = $credential->getOwnerUserId();
-        if ($owner !== null && ($reason = $this->whyTheOwnerCannotAct($owner, $boundTo)) !== null) {
+        if ($owner !== null && ($reason = TokenAccount::whyItCannotAct($this->users ?? null, $owner, $boundTo)) !== null) {
             return AuthResult::failed($reason);
         }
 
@@ -170,28 +170,6 @@ final class MachineAuthHandler implements AuthHandlerInterface
             $this->credentials->releaseFirstUse($credential->getId());
             StaticLoggerBridge::error('api', 'A machine credential\'s first use could not be reported; the next request reports it again.', ['credential' => $credential->getId(), 'error' => $e->getMessage()]);
         }
-    }
-
-    /**
-     * Why the account a personal access token acts as cannot act now; null when it can.
-     * Fails closed: no user provider, no account, no site bound, or an account that does
-     * not say which site it belongs to.
-     */
-    private function whyTheOwnerCannotAct(string $owner, ?string $boundTo): ?string
-    {
-        if ($boundTo === null || !isset($this->users)) {
-            return 'Personal access token cannot be checked against its account.';
-        }
-        $account = $this->users->findById($owner);
-        if ($account === null) {
-            return 'The account of this personal access token is no longer active.';
-        }
-        $site = method_exists($account, 'getTenantId') ? $account->getTenantId() : null;
-        if (!is_string($site) || $site !== $boundTo) {
-            return 'Personal access token is not valid for this account.';
-        }
-
-        return null;
     }
 
     /** Why a token issued for an act cannot be used now; null once the act is live and this request is on its record. */

@@ -16,6 +16,7 @@ use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Core\Auth\Event\UserDeleted;
 use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Orm\Domain\Model\ConnectionConfig;
 use Semitexa\Orm\OrmManager;
 
@@ -102,7 +103,16 @@ final class PersonalTokenOwnerStoreTest extends TestCase
         (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $this->store);
         (new \ReflectionProperty($listener, 'issuer'))->setValue($listener, $issuer);
 
-        $listener->handle(new UserPasswordReset('alice', 'museum'));
+        // Its store is missing here: the failure is told, and the tokens are ended all the same (review, api#57).
+        (new \ReflectionProperty($listener, 'oauth'))->setValue($listener, new OAuthTokens());
+
+        try {
+            $listener->handle(new UserPasswordReset('alice', 'museum'));
+            $told = false;
+        } catch (\Error) {
+            $told = true;
+        }
+        self::assertTrue($told);
 
         self::assertTrue($this->store->findById($live)?->isRevoked());
         self::assertFalse($this->store->findById($bobs)?->isRevoked());

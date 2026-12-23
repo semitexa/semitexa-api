@@ -20,6 +20,9 @@ interface OAuthAuthorizationCodeRepositoryInterface
     /** This site's code with $codeHash, redeemed or not; another site's finds nothing. */
     public function findByHash(string $codeHash, string $tenantId): ?OAuthAuthorizationCode;
 
+    /** Removes every code of the account, on any site; waits for one being redeemed. */
+    public function removeAllOf(string $accountId): void;
+
     /** Removes codes that expired before $before; returns how many. */
     public function purgeExpired(\DateTimeImmutable $before): int;
 }

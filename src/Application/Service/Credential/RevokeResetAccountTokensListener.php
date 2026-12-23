@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Application\Service\Credential;
 
+use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Domain\Contract\MachineCredentialOwnerStoreInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Core\Attribute\AsEventListener;
@@ -12,7 +13,7 @@ use Semitexa\Core\Auth\Event\UserPasswordReset;
 use Semitexa\Core\Event\EventExecution;
 
 /**
- * A reset password ends the account's personal access tokens: a reset follows a lost or leaked
+ * A reset password ends the account's personal access tokens and OAuth grants: a reset follows a lost or leaked
  * password, and a token set up with the old one must not outlive it (Fable review, os#61).
  * Unlike a deletion the account is still there, so each token is revoked through the issuer and
  * reported one by one, and the account's journal says which tokens the reset ended.
@@ -26,14 +27,27 @@ final class RevokeResetAccountTokensListener
     #[InjectAsReadonly]
     protected MachineCredentialIssuer $issuer;
 
+    /** Unset where the listener is built by hand without it. */
+    #[InjectAsReadonly]
+    protected OAuthTokens $oauth;
+
     public function handle(UserPasswordReset $event): void
     {
-        if ($event->userId === '' || !$this->credentials instanceof MachineCredentialOwnerStoreInterface) {
+        if ($event->userId === '') {
             return;
         }
-        foreach ($this->credentials->findOwnedBy($event->userId) as $token) {
-            if (!$token->isRevoked()) {
-                $this->issuer->revokeForAccount($token->getId(), $event->userId);
+        // Each kind is ended whether or not the other could be.
+        try {
+            if ($this->credentials instanceof MachineCredentialOwnerStoreInterface) {
+                foreach ($this->credentials->findOwnedBy($event->userId) as $token) {
+                    if (!$token->isRevoked()) {
+                        $this->issuer->revokeForAccount($token->getId(), $event->userId);
+                    }
+                }
+            }
+        } finally {
+            if (isset($this->oauth)) {
+                $this->oauth->revokeAllOf($event->userId, new \DateTimeImmutable());
             }
         }
     }
