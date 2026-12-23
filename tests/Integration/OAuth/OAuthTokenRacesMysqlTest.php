@@ -15,6 +15,8 @@ use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeRequest;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Domain\Model\OAuthClient;
+use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
+use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\OrmManager;
@@ -121,19 +123,34 @@ final class OAuthTokenRacesMysqlTest extends TestCase
             $used = new Channel(1);
             Coroutine::create(function () use ($orm, $tokens, $client, $code, $now, $both, $used, &$orders): void {
                 // The exchange, held open after it used the code.
-                $orm->getTransactionManager()->run(function () use ($tokens, $client, $code, $now, $used, &$orders): void {
-                    $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
-                    $used->push(true);
-                    Coroutine::sleep(0.1);
-                    $orders[] = 'granted';
-                });
-                $both->done();
+                try {
+                    $orm->getTransactionManager()->run(function () use ($tokens, $client, $code, $now, $used, &$orders): void {
+                        $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
+                        $used->push(true);
+                        Coroutine::sleep(0.1);
+                        $orders[] = 'granted';
+                    });
+                } catch (\Throwable $e) {
+                    $orders[] = $e->getMessage();
+                    $used->push(false);
+                } finally {
+                    $both->done();
+                }
             });
             Coroutine::create(static function () use ($tokens, $now, $both, $used, &$orders): void {
-                $used->pop(10);
-                $tokens->revokeAllOf('alice', $now);
-                $orders[] = 'ended';
-                $both->done();
+                try {
+                    if ($used->pop(10) !== true) {
+                        $orders[] = 'the code was not used in time';
+
+                        return;
+                    }
+                    $tokens->revokeAllOf('alice', $now);
+                    $orders[] = 'ended';
+                } catch (\Throwable $e) {
+                    $orders[] = $e->getMessage();
+                } finally {
+                    $both->done();
+                }
             });
             $both->wait();
 
@@ -149,19 +166,35 @@ final class OAuthTokenRacesMysqlTest extends TestCase
     {
         $now = new \DateTimeImmutable();
         $this->inCoroutines(function (OAuthTokens $tokens, OAuthClient $client, string $code, OrmManager $orm) use ($now): void {
+            $told = new class () implements EventDispatcherInterface {
+                /** @var list<string> */
+                public array $ended = [];
+                /** @param array<string, mixed> $payload */
+                public function create(string $eventClass, array $payload): object { throw new \LogicException('not used'); }
+                public function dispatch(object $event): void { $this->ended[] = $event instanceof MachineCredentialRevoked ? (string) $event->getAccountId() : $event::class; }
+                public function addPostDispatchHook(callable $hook): void {}
+            };
             $read = new Channel(1);
             $stored = new Channel(1);
             Coroutine::create(static function () use ($tokens, $client, $code, $now, $read, $stored): void {
-                $read->pop(10);
-                $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
-                $stored->push(true);
+                try {
+                    $inTime = $read->pop(10) === true;
+                    if ($inTime) {
+                        $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
+                    }
+                    $stored->push($inTime);
+                } catch (\Throwable) {
+                    $stored->push(false);
+                }
             });
-            $orm->getTransactionManager()->run(function (DatabaseAdapterInterface $db) use ($tokens, $now, $read, $stored): void {
+            $orm->getTransactionManager()->run(function (DatabaseAdapterInterface $db) use ($tokens, $now, $read, $stored, $told): void {
                 $db->query('SELECT COUNT(*) FROM api_oauth_grants')->fetchAll();
                 $read->push(true);
                 self::assertTrue($stored->pop(10));
+                self::set($tokens, 'events', $told);
                 $tokens->revokeAllOf('alice', $now);
             });
+            self::assertSame(['alice'], $told->ended, 'and the journal is told');
 
             $grants = $orm->getAdapter()->execute('SELECT revoked_at IS NOT NULL AS revoked FROM api_oauth_grants WHERE tenant_id = :t', ['t' => $this->tenant])->rows;
             self::assertSame([['revoked' => 1]], $grants);

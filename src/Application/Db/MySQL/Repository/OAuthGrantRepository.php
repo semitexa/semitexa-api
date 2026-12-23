@@ -64,11 +64,14 @@ final class OAuthGrantRepository implements OAuthGrantRepositoryInterface
             return [];
         }
         /** @var list<OAuthGrant> $grants */
-        $grants = $this->grants()->query()
+        // A locking read, which needs a transaction: it also sees what was committed since the
+        // caller's own transaction first read, and a plain read there does not.
+        $grants = $this->orm->getTransactionManager()->run(fn (): array => $this->grants()->query()
             ->where(OAuthGrantResourceModel::column('accountId'), Operator::Equals, $accountId)
             ->whereNull(OAuthGrantResourceModel::column('revokedAt'))
             ->orderBy(OAuthGrantResourceModel::column('createdAt'), Direction::Desc)
-            ->fetchAllAs(OAuthGrant::class, $this->orm->getMapperRegistry());
+            ->forUpdate()
+            ->fetchAllAs(OAuthGrant::class, $this->orm->getMapperRegistry()));
 
         return $grants;
     }

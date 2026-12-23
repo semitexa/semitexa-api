@@ -159,7 +159,7 @@ final class OAuthTokens
                 $this->revoke($grant, $now);
             }
         }
-        // An UPDATE sees what was committed since the caller's transaction first read; the list above may not.
+        // Also when nothing is journalled, and for a grant stored since the list was read.
         $this->grants->revokeAllOf($accountId, $now);
     }
 
