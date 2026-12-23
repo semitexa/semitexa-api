@@ -18,6 +18,8 @@ interface OAuthGrantRepositoryInterface
 
     public function findByCode(string $codeHash): ?OAuthGrant;
 
+    public function findByRefreshKey(string $refreshKeyHash, string $tenantId): ?OAuthGrant;
+
     /** @return list<OAuthGrant> the account's standing grants, the newest first */
     public function findStandingOf(string $accountId): array;
 
@@ -32,10 +34,7 @@ interface OAuthGrantRepositoryInterface
     /** False when it was revoked already, or is not there. */
     public function revoke(string $grantId, \DateTimeImmutable $at): bool;
 
-    /**
-     * Deletes tokens expired before $expiredBefore, and grants not used since $idleSince. A spent
-     * refresh token stays until it expired before $idleSince: a copy of it still ends the grant.
-     */
+    /** Deletes tokens expired before $expiredBefore and grants not used since $idleSince. */
     public function purge(\DateTimeImmutable $expiredBefore, \DateTimeImmutable $idleSince): void;
 
     /**

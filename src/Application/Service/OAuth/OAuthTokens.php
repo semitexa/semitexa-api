@@ -23,7 +23,8 @@ use Semitexa\Orm\Application\Service\Uuid7;
  *
  * A refresh token is used once. The same one again within REPLAY_SECONDS is a client that lost the
  * answer and gets another pair; later it is a copy in other hands, and the whole grant is revoked,
- * as it is when its code comes a second time (OAuth 2.1 §4.1.3, §4.3.1).
+ * as it is when its code comes a second time (OAuth 2.1 §4.1.3, §4.3.1). Every refresh token of a
+ * grant starts with the grant's own random key, so a copy is known for one after its row is gone.
  */
 #[AsService]
 final class OAuthTokens
@@ -71,12 +72,13 @@ final class OAuthTokens
 
             throw new OAuthTokenRefused($e->error, $e->getMessage());
         }
-        $grant = self::grant($redeemed, (string) $client->getClientName(), $now);
+        $key = self::random();
+        $grant = self::grant($redeemed, $key, (string) $client->getClientName(), $now);
         try {
-            $issued = $this->grants->atomically(function () use ($grant, $now): IssuedOAuthTokens {
+            $issued = $this->grants->atomically(function () use ($grant, $key, $now): IssuedOAuthTokens {
                 $this->grants->save($grant);
 
-                return $this->issue($grant, $now);
+                return $this->issue($grant, $key, $now);
             });
         } catch (\Throwable $e) {
             // The code came again before its grant was written, and took the grant's place.
@@ -98,17 +100,19 @@ final class OAuthTokens
      */
     public function refresh(#[\SensitiveParameter] string $refreshToken, string $clientId, string $tenantId, ?string $resource, \DateTimeImmutable $now): IssuedOAuthTokens
     {
-        $token = $this->grants->findToken(hash('sha256', $refreshToken), OAuthToken::REFRESH);
-        $grant = $token === null ? null : $this->grants->find($token->getGrantId(), $tenantId);
+        $key = self::refreshKey($refreshToken);
+        $grant = $key === null ? null : $this->grants->findByRefreshKey(hash('sha256', $key), $tenantId);
+        $token = $grant === null ? null : $this->grants->findToken(hash('sha256', $refreshToken), OAuthToken::REFRESH);
         // Another client's or site's token looks like one that is not there, and is not spent.
-        if ($token === null || $grant === null || $grant->isRevoked() || !hash_equals($grant->getClientId(), $clientId)
-            || ($token->getUsedAt() === null && $token->getExpiresAt() <= $now)) {
+        if ($key === null || $grant === null || $grant->isRevoked() || !hash_equals($grant->getClientId(), $clientId)
+            || ($token !== null && $token->getUsedAt() === null && $token->getExpiresAt() <= $now)) {
             throw new OAuthTokenRefused('invalid_grant', 'The refresh token is not valid.');
         }
         if ($resource !== null && $resource !== $grant->getResource()) {
             throw new OAuthTokenRefused('invalid_target', 'resource must be ' . $grant->getResource() . '.');
         }
-        $issued = $this->grants->atomically(function () use ($token, $grant, $now): ?IssuedOAuthTokens {
+        // Cleared away long ago, or made up by someone who holds the grant's key: a copy either way.
+        $issued = $token === null ? null : $this->grants->atomically(function () use ($token, $grant, $key, $now): ?IssuedOAuthTokens {
             if (!$this->grants->claimRefresh($token->getTokenHash(), $now)) {
                 $usedAt = $this->grants->findToken($token->getTokenHash(), OAuthToken::REFRESH)?->getUsedAt();
                 if ($usedAt === null || $now->getTimestamp() - $usedAt->getTimestamp() > self::REPLAY_SECONDS) {
@@ -117,7 +121,7 @@ final class OAuthTokens
             }
             $this->grants->markUsed($grant->getId(), $now);
 
-            return $this->issue($grant, $now);
+            return $this->issue($grant, $key, $now);
         });
         if ($issued === null) {
             $this->revoke($grant, $now);
@@ -162,17 +166,18 @@ final class OAuthTokens
     private function revokeOfCode(OAuthAuthorizationCode $code, \DateTimeImmutable $now): void
     {
         try {
-            $this->grants->save(self::grant($code, '', $now, revokedAt: $now));
+            $this->grants->save(self::grant($code, self::random(), '', $now, revokedAt: $now));
         } catch (\Throwable $e) {
             $this->revoke($this->grants->findByCode($code->getCodeHash()) ?? throw $e, $now);
         }
     }
 
-    private static function grant(OAuthAuthorizationCode $code, string $clientName, \DateTimeImmutable $now, ?\DateTimeImmutable $revokedAt = null): OAuthGrant
+    private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName, \DateTimeImmutable $now, ?\DateTimeImmutable $revokedAt = null): OAuthGrant
     {
         return new OAuthGrant(
             id: Uuid7::generate(),
             codeHash: $code->getCodeHash(),
+            refreshKeyHash: hash('sha256', $refreshKey),
             tenantId: $code->getTenantId(),
             clientId: $code->getClientId(),
             clientName: $clientName !== '' ? $clientName : 'An application',
@@ -184,23 +189,34 @@ final class OAuthTokens
         );
     }
 
-    private function issue(OAuthGrant $grant, \DateTimeImmutable $now): IssuedOAuthTokens
+    private function issue(OAuthGrant $grant, string $refreshKey, \DateTimeImmutable $now): IssuedOAuthTokens
     {
         return new IssuedOAuthTokens(
             $this->token($grant, OAuthToken::ACCESS, self::ACCESS_PREFIX, self::ACCESS_SECONDS, $now),
-            $this->token($grant, OAuthToken::REFRESH, self::REFRESH_PREFIX, self::REFRESH_SECONDS, $now),
+            $this->token($grant, OAuthToken::REFRESH, self::REFRESH_PREFIX . $refreshKey . '.', self::REFRESH_SECONDS, $now),
             $grant->getScope(),
         );
     }
 
     private function token(OAuthGrant $grant, string $kind, string $prefix, int $seconds, \DateTimeImmutable $now): string
     {
-        $token = $prefix . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        $token = $prefix . self::random();
         // Counted on the timestamp, as a code's life is: wall time crosses clock changes.
         $expiresAt = (new \DateTimeImmutable('@' . ($now->getTimestamp() + $seconds)))->setTimezone($now->getTimezone());
         $this->grants->saveToken(new OAuthToken(Uuid7::generate(), $grant->getId(), $kind, hash('sha256', $token), $expiresAt, $now));
 
         return $token;
+    }
+
+    /** The grant's key a refresh token starts with; null for anything else. */
+    private static function refreshKey(string $refreshToken): ?string
+    {
+        return preg_match('/\A' . self::REFRESH_PREFIX . '([\w-]{43})\.[\w-]{43}\z/', $refreshToken, $m) === 1 ? $m[1] : null;
+    }
+
+    private static function random(): string
+    {
+        return rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
     }
 
     /** A journal that fails undoes nothing: the grant is written, or ended, all the same. */

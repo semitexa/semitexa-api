@@ -77,7 +77,7 @@ final class OAuthTokensTest extends TestCase
             'api_oauth_clients (id BLOB PRIMARY KEY, tenant_id VARCHAR(64), client_name VARCHAR(255) NULL, redirect_uris_json TEXT, created_at DATETIME, last_used_at DATETIME NULL)',
             'api_oauth_codes (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), account_id VARCHAR(64), redirect_uri VARCHAR(2000),
                 code_challenge VARCHAR(128), resource VARCHAR(2000), scope VARCHAR(255), expires_at DATETIME, created_at DATETIME, redeemed_at DATETIME NULL)',
-            'api_oauth_grants (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), client_name VARCHAR(255), account_id VARCHAR(64),
+            'api_oauth_grants (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, refresh_key_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), client_name VARCHAR(255), account_id VARCHAR(64),
                 resource VARCHAR(2000), scope VARCHAR(255), created_at DATETIME, last_used_at DATETIME NULL, revoked_at DATETIME NULL)',
             'api_oauth_tokens (id BLOB PRIMARY KEY, grant_id VARCHAR(36), kind VARCHAR(8), token_hash VARCHAR(64) UNIQUE, expires_at DATETIME, created_at DATETIME, used_at DATETIME NULL)',
         ] as $table) {
@@ -234,7 +234,9 @@ final class OAuthTokensTest extends TestCase
             $first = $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
             $renewed = $this->refreshed($first->refreshToken, $now->modify('+29 days'));
             self::assertNotNull($renewed);
-            $late = $now->modify('+31 days 2 hours');
+            $renewed = $this->refreshed($renewed->refreshToken, $now->modify('+58 days'));
+            self::assertNotNull($renewed);
+            $late = $now->modify('+80 days');
             // Another connection's exchange clears away what expired.
             $this->tokens->fromCode($this->code($late), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
             if ($copied === 'code') {

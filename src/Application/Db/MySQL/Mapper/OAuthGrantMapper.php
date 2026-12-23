@@ -19,6 +19,7 @@ final class OAuthGrantMapper implements ResourceModelMapperInterface
         return new OAuthGrant(
             id: $resourceModel->id,
             codeHash: $resourceModel->codeHash,
+            refreshKeyHash: $resourceModel->refreshKeyHash,
             tenantId: $resourceModel->tenantId,
             clientId: $resourceModel->clientId,
             clientName: $resourceModel->clientName,
@@ -38,6 +39,7 @@ final class OAuthGrantMapper implements ResourceModelMapperInterface
         return new OAuthGrantResourceModel(
             id: $domainModel->getId(),
             codeHash: $domainModel->getCodeHash(),
+            refreshKeyHash: $domainModel->getRefreshKeyHash(),
             tenantId: $domainModel->getTenantId(),
             clientId: $domainModel->getClientId(),
             clientName: $domainModel->getClientName(),

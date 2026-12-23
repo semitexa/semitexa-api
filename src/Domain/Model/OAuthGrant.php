@@ -13,6 +13,8 @@ final readonly class OAuthGrant
     public function __construct(
         private string $id,
         private string $codeHash,
+        /** The SHA-256 of what every refresh token of the grant starts with. */
+        private string $refreshKeyHash,
         private string $tenantId,
         private string $clientId,
         private string $clientName,
@@ -32,6 +34,11 @@ final readonly class OAuthGrant
     public function getCodeHash(): string
     {
         return $this->codeHash;
+    }
+
+    public function getRefreshKeyHash(): string
+    {
+        return $this->refreshKeyHash;
     }
 
     public function getTenantId(): string
