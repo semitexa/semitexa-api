@@ -1,0 +1,220 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Semitexa\Api\Application\Service\OAuth;
+
+use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
+use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
+use Semitexa\Api\Domain\Model\OAuthAuthorizationCode;
+use Semitexa\Api\Domain\Model\OAuthClient;
+use Semitexa\Api\Domain\Model\OAuthGrant;
+use Semitexa\Api\Domain\Model\OAuthToken;
+use Semitexa\Core\Attribute\AsService;
+use Semitexa\Core\Attribute\InjectAsReadonly;
+use Semitexa\Core\Auth\Event\MachineCredentialIssued;
+use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
+use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Log\StaticLoggerBridge;
+use Semitexa\Orm\Application\Service\Uuid7;
+
+/**
+ * Turns a redeemed code into a grant with an access and a refresh token, renews them, and ends them.
+ *
+ * A refresh token is used once. The same one again within REPLAY_SECONDS is a client that lost the
+ * answer and gets another pair; later it is a copy in other hands, and the whole grant is revoked,
+ * as it is when its code comes a second time (OAuth 2.1 §4.1.3, §4.3.1).
+ */
+#[AsService]
+final class OAuthTokens
+{
+    /** What an access token starts with. No ":" follows, so MachineAuthHandler passes it by. */
+    public const ACCESS_PREFIX = 'smx_oat_';
+
+    public const ACCESS_SECONDS = 3600;
+
+    private const REFRESH_PREFIX = 'smx_ort_';
+
+    private const REFRESH_SECONDS = 30 * 86400;
+
+    private const REPLAY_SECONDS = 30;
+
+    #[InjectAsReadonly]
+    protected OAuthAuthorizationCodes $codes;
+
+    #[InjectAsReadonly]
+    protected OAuthAuthorizationCodeRepositoryInterface $codeRows;
+
+    #[InjectAsReadonly]
+    protected OAuthGrantRepositoryInterface $grants;
+
+    /** Optional: without it nothing is journaled. */
+    #[InjectAsReadonly(optional: true)]
+    protected EventDispatcherInterface $events;
+
+    /** @throws OAuthTokenRefused */
+    public function fromCode(#[\SensitiveParameter] string $code, OAuthClient $client, string $redirectUri, string $resource, #[\SensitiveParameter] string $verifier, \DateTimeImmutable $now): IssuedOAuthTokens
+    {
+        // A day past its minute a code is still known, so a copy of it used late still ends the grant.
+        $this->codeRows->purgeExpired($now->modify('-1 day'));
+        // Every token of a grant left unused this long has expired.
+        $this->grants->purge($now->modify('-1 day'), $now->modify('-' . (self::REFRESH_SECONDS + 86400) . ' seconds'));
+        try {
+            $redeemed = $this->codes->redeem($code, $client->getId(), $redirectUri, $resource, $verifier, $client->getTenantId(), $now);
+        } catch (OAuthCodeRefused $e) {
+            if ($e->replayed !== null) {
+                $this->revokeOfCode($e->replayed, $now);
+            }
+
+            throw new OAuthTokenRefused($e->error, $e->getMessage());
+        }
+        $grant = self::grant($redeemed, (string) $client->getClientName(), $now);
+        try {
+            $issued = $this->grants->atomically(function () use ($grant, $now): IssuedOAuthTokens {
+                $this->grants->save($grant);
+
+                return $this->issue($grant, $now);
+            });
+        } catch (\Throwable $e) {
+            // The code came again before its grant was written, and took the grant's place.
+            if ($this->grants->findByCode($redeemed->getId()) !== null) {
+                throw new OAuthTokenRefused('invalid_grant', 'The authorization code was already used.');
+            }
+
+            throw $e;
+        }
+        $this->notify(new MachineCredentialIssued($grant->getId(), $grant->getAccountId(), $grant->getTenantId(), $grant->getClientName()));
+
+        return $issued;
+    }
+
+    /**
+     * @param ?string $resource what the client asks for, when it says: the grant's own, or refused
+     *
+     * @throws OAuthTokenRefused
+     */
+    public function refresh(#[\SensitiveParameter] string $refreshToken, string $clientId, string $tenantId, ?string $resource, \DateTimeImmutable $now): IssuedOAuthTokens
+    {
+        $token = $this->grants->findToken(hash('sha256', $refreshToken), OAuthToken::REFRESH);
+        $grant = $token === null ? null : $this->grants->find($token->getGrantId(), $tenantId);
+        // Another client's or site's token looks like one that is not there, and is not spent.
+        if ($token === null || $grant === null || $grant->isRevoked() || !hash_equals($grant->getClientId(), $clientId) || $token->getExpiresAt() <= $now) {
+            throw new OAuthTokenRefused('invalid_grant', 'The refresh token is not valid.');
+        }
+        if ($resource !== null && $resource !== $grant->getResource()) {
+            throw new OAuthTokenRefused('invalid_target', 'resource must be ' . $grant->getResource() . '.');
+        }
+        $issued = $this->grants->atomically(function () use ($token, $grant, $now): ?IssuedOAuthTokens {
+            if (!$this->grants->claimRefresh($token->getTokenHash(), $now)) {
+                $usedAt = $this->grants->findToken($token->getTokenHash(), OAuthToken::REFRESH)?->getUsedAt();
+                if ($usedAt === null || $now->getTimestamp() - $usedAt->getTimestamp() > self::REPLAY_SECONDS) {
+                    return null;
+                }
+            }
+            $this->grants->markUsed($grant->getId(), $now);
+
+            return $this->issue($grant, $now);
+        });
+        if ($issued === null) {
+            $this->revoke($grant, $now);
+
+            throw new OAuthTokenRefused('invalid_grant', 'The refresh token was already used; the application has to be connected again.');
+        }
+
+        return $issued;
+    }
+
+    /** The standing grant an access token works under at $resource; null when it opens nothing there. */
+    public function accessTo(#[\SensitiveParameter] string $accessToken, string $tenantId, string $resource, \DateTimeImmutable $now): ?OAuthGrant
+    {
+        $token = $this->grants->findToken(hash('sha256', $accessToken), OAuthToken::ACCESS);
+        if ($token === null || $token->getExpiresAt() <= $now) {
+            return null;
+        }
+        $grant = $this->grants->find($token->getGrantId(), $tenantId);
+
+        return $grant !== null && !$grant->isRevoked() && $grant->getResource() === $resource ? $grant : null;
+    }
+
+    public function revoke(OAuthGrant $grant, \DateTimeImmutable $now): void
+    {
+        if ($this->grants->revoke($grant->getId(), $now)) {
+            $this->notify(new MachineCredentialRevoked($grant->getId(), $grant->getAccountId(), $grant->getTenantId(), $grant->getClientName()));
+        }
+    }
+
+    /** Ends every grant of an account: its password was reset, or it is deleted. */
+    public function revokeAllOf(string $accountId, \DateTimeImmutable $now, bool $journal = true): void
+    {
+        foreach ($this->grants->findStandingOf($accountId) as $grant) {
+            $journal ? $this->revoke($grant, $now) : $this->grants->revoke($grant->getId(), $now);
+        }
+    }
+
+    /**
+     * A code used twice ends what it granted. When its first use has not written the grant yet, a
+     * revoked one is put in its place: a code has one grant, so the first use then fails.
+     */
+    private function revokeOfCode(OAuthAuthorizationCode $code, \DateTimeImmutable $now): void
+    {
+        $grant = $this->grants->findByCode($code->getId());
+        if ($grant === null) {
+            try {
+                $this->grants->save(self::grant($code, '', $now, revokedAt: $now));
+
+                return;
+            } catch (\Throwable $e) {
+                $grant = $this->grants->findByCode($code->getId()) ?? throw $e;
+            }
+        }
+        $this->revoke($grant, $now);
+    }
+
+    private static function grant(OAuthAuthorizationCode $code, string $clientName, \DateTimeImmutable $now, ?\DateTimeImmutable $revokedAt = null): OAuthGrant
+    {
+        return new OAuthGrant(
+            id: Uuid7::generate(),
+            codeId: $code->getId(),
+            tenantId: $code->getTenantId(),
+            clientId: $code->getClientId(),
+            clientName: $clientName !== '' ? $clientName : 'An application',
+            accountId: $code->getAccountId(),
+            resource: $code->getResource(),
+            scope: $code->getScope(),
+            createdAt: $now,
+            revokedAt: $revokedAt,
+        );
+    }
+
+    private function issue(OAuthGrant $grant, \DateTimeImmutable $now): IssuedOAuthTokens
+    {
+        return new IssuedOAuthTokens(
+            $this->token($grant, OAuthToken::ACCESS, self::ACCESS_PREFIX, self::ACCESS_SECONDS, $now),
+            $this->token($grant, OAuthToken::REFRESH, self::REFRESH_PREFIX, self::REFRESH_SECONDS, $now),
+            $grant->getScope(),
+        );
+    }
+
+    private function token(OAuthGrant $grant, string $kind, string $prefix, int $seconds, \DateTimeImmutable $now): string
+    {
+        $token = $prefix . rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
+        // Counted on the timestamp, as a code's life is: wall time crosses clock changes.
+        $expiresAt = (new \DateTimeImmutable('@' . ($now->getTimestamp() + $seconds)))->setTimezone($now->getTimezone());
+        $this->grants->saveToken(new OAuthToken(Uuid7::generate(), $grant->getId(), $kind, hash('sha256', $token), $expiresAt, $now));
+
+        return $token;
+    }
+
+    /** A journal that fails undoes nothing: the grant is written, or ended, all the same. */
+    private function notify(object $event): void
+    {
+        if (!isset($this->events)) {
+            return;
+        }
+        try {
+            $this->events->dispatch($event);
+        } catch (\Throwable $e) {
+            StaticLoggerBridge::error('api', 'An OAuth grant event could not be handed off.', ['event' => $event::class, 'error' => $e->getMessage()]);
+        }
+    }
+}

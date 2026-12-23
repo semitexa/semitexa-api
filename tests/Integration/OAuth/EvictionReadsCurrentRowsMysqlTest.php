@@ -8,7 +8,6 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
 use Semitexa\Api\Domain\Model\OAuthClient;
-use Semitexa\Core\Environment;
 use Semitexa\Orm\Exception\DeadlockException;
 use Semitexa\Orm\Exception\LockWaitTimeoutException;
 use Semitexa\Orm\OrmManager;
@@ -21,6 +20,8 @@ use Semitexa\Orm\OrmManager;
  */
 final class EvictionReadsCurrentRowsMysqlTest extends TestCase
 {
+    use NeedsMysql;
+
     private OrmManager $orm;
     private OrmManager $other;
     private string $tenant;
@@ -29,13 +30,7 @@ final class EvictionReadsCurrentRowsMysqlTest extends TestCase
     protected function setUp(): void
     {
         $this->orm = new OrmManager();
-        if ($this->orm->getDriver() !== 'mysql') {
-            self::markTestSkipped('not MySQL: the snapshot a plain SELECT reads is InnoDB\'s');
-        }
-        $host = Environment::getEnvValue('DB_HOST');
-        if ($host === null || $host === '') {
-            self::markTestSkipped('DB_HOST not configured: the test needs the real database');
-        }
+        $this->skipWithoutMysql($this->orm);
         $this->other = new OrmManager();
         $exists = $this->orm->getAdapter()->execute("SHOW TABLES LIKE 'api_oauth_clients'")->fetchOne();
         if (!is_array($exists)) {
