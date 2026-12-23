@@ -160,18 +160,23 @@ final class OAuthTokensTest extends TestCase
         self::assertInstanceOf(MachineCredentialRevoked::class, $this->journal[1] ?? null);
     }
 
-    /** The replay lands between the first use's claim and its grant: the first use gets nothing. */
+    /** Review, api#57: the code was spent though its grant was not stored, and the retry was refused. */
     #[Test]
-    public function a_replay_before_the_grant_is_written_takes_its_place(): void
+    public function a_code_whose_grant_could_not_be_stored_can_be_tried_again(): void
     {
         $code = $this->code();
-        $codes = $this->orm->getAdapter();
-        $codes->execute("UPDATE api_oauth_codes SET redeemed_at = '2026-12-23 00:00:00'");
-        $this->assertRefused('invalid_grant', $this->codeForm($code));
-        $codes->execute('UPDATE api_oauth_codes SET redeemed_at = NULL');
+        $this->orm->getAdapter()->execute("CREATE TRIGGER full BEFORE INSERT ON api_oauth_tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        try {
+            $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, new \DateTimeImmutable());
+            self::fail('stored nowhere');
+        } catch (OAuthTokenRefused $e) {
+            throw $e;
+        } catch (\Throwable) {
+            $this->orm->getAdapter()->execute('DROP TRIGGER full');
+        }
 
-        $this->assertRefused('invalid_grant', $this->codeForm($code));
-        self::assertSame(0, $this->rows('api_oauth_tokens'));
+        self::assertSame(200, $this->post($this->codeForm($code))->getStatusCode());
+        self::assertSame([1, 2], [$this->rows('api_oauth_grants'), $this->rows('api_oauth_tokens')]);
     }
 
     /** @return iterable<string, array{array<string, string|null>, string}> */
@@ -239,6 +244,7 @@ final class OAuthTokensTest extends TestCase
             $late = $now->modify('+80 days');
             // Another connection's exchange clears away what expired.
             $this->tokens->fromCode($this->code($late), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
+            self::assertSame(2, $this->grantsWhere('revoked_at IS NULL'), 'cleaning up kept the grant in use');
             if ($copied === 'code') {
                 try {
                     $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
@@ -250,6 +256,8 @@ final class OAuthTokensTest extends TestCase
                 self::assertNull($this->refreshed($first->refreshToken, $late));
             }
             self::assertNull($this->refreshed($renewed->refreshToken, $late), $copied);
+            self::assertSame([1, 1], [$this->grantsWhere('revoked_at IS NULL'), $this->grantsWhere('revoked_at IS NOT NULL')], $copied);
+            $this->orm->getAdapter()->execute('DELETE FROM api_oauth_grants');
         }
     }
 
@@ -277,6 +285,7 @@ final class OAuthTokensTest extends TestCase
             $now = new \DateTimeImmutable();
             $issued = $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
             $this->journal->exchangeArray([]);
+            $pending = $this->code();
             self::set($listener, 'credentials', $this->createStub(MachineCredentialRepositoryInterface::class));
             self::set($listener, 'oauth', $this->tokens);
             $listener->handle($event);
@@ -284,6 +293,7 @@ final class OAuthTokensTest extends TestCase
             self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now), $event::class);
             self::assertNull($this->refreshed($issued->refreshToken, $now), $event::class);
             self::assertCount($journaled, $this->journal, $event::class);
+            $this->assertRefused('invalid_grant', $this->codeForm($pending));
         }
     }
 
@@ -294,6 +304,11 @@ final class OAuthTokensTest extends TestCase
         } catch (OAuthTokenRefused) {
             return null;
         }
+    }
+
+    private function grantsWhere(string $condition): int
+    {
+        return count($this->orm->getAdapter()->query('SELECT id FROM api_oauth_grants WHERE ' . $condition)->fetchAll());
     }
 
     private function rows(string $table): int

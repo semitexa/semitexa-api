@@ -277,6 +277,8 @@ final class OAuthAuthorizationCodesTest extends TestCase
 
             public function findByHash(string $codeHash, string $tenantId): ?OAuthAuthorizationCode { return $this->real->findByHash($codeHash, $tenantId); }
 
+            public function removeAllOf(string $accountId): void { $this->real->removeAllOf($accountId); }
+
             public function purgeExpired(\DateTimeImmutable $before): int { return $this->real->purgeExpired($before); }
         };
         (new \ReflectionProperty($this->codes, 'codes'))->setValue($this->codes, $failing);

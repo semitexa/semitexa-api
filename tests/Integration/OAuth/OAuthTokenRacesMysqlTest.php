@@ -108,6 +108,37 @@ final class OAuthTokenRacesMysqlTest extends TestCase
         });
     }
 
+    /** Review, api#57: the grants were ended between the code's use and its grant, which then stood. */
+    #[Test]
+    public function a_code_being_used_while_the_accounts_grants_are_ended_leaves_none_standing(): void
+    {
+        $now = new \DateTimeImmutable();
+        $this->inCoroutines(function (OAuthTokens $tokens, OAuthClient $client, string $code, OrmManager $orm) use ($now): void {
+            $both = new WaitGroup(2);
+            $orders = [];
+            Coroutine::create(function () use ($orm, $tokens, $client, $code, $now, $both, &$orders): void {
+                // The exchange, held open after it used the code.
+                $orm->getTransactionManager()->run(function () use ($tokens, $client, $code, $now, &$orders): void {
+                    $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
+                    Coroutine::sleep(0.1);
+                    $orders[] = 'granted';
+                });
+                $both->done();
+            });
+            Coroutine::create(static function () use ($tokens, $now, $both, &$orders): void {
+                Coroutine::sleep(0.03);
+                $tokens->revokeAllOf('alice', $now);
+                $orders[] = 'ended';
+                $both->done();
+            });
+            $both->wait();
+
+            self::assertSame(['granted', 'ended'], $orders, 'the end waits for the code in use');
+            $grants = $orm->getAdapter()->execute('SELECT revoked_at IS NOT NULL AS revoked FROM api_oauth_grants WHERE tenant_id = :t', ['t' => $this->tenant])->rows;
+            self::assertSame([['revoked' => 1]], $grants);
+        });
+    }
+
     /**
      * @param \Closure(): IssuedOAuthTokens $request
      * @return list<IssuedOAuthTokens> what the requests that were not refused got

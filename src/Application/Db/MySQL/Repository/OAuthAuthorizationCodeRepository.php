@@ -50,6 +50,11 @@ final class OAuthAuthorizationCodeRepository implements OAuthAuthorizationCodeRe
         return $code instanceof OAuthAuthorizationCode ? $code : null;
     }
 
+    public function removeAllOf(string $accountId): void
+    {
+        $this->orm()->getQueryAdapter()->execute('DELETE FROM api_oauth_codes WHERE account_id = :account', ['account' => $accountId]);
+    }
+
     public function purgeExpired(\DateTimeImmutable $before): int
     {
         return $this->orm()->getQueryAdapter()->execute(

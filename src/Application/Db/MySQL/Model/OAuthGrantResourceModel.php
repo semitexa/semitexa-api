@@ -13,7 +13,7 @@ use Semitexa\Orm\Metadata\HasColumnReferences;
 use Semitexa\Orm\Metadata\HasRelationReferences;
 
 #[FromTable(name: 'api_oauth_grants')]
-// One code, one grant: a replayed code finds what it granted, or takes its place (OAuthTokens).
+// One code, one grant: a replayed code finds what it granted (OAuthTokens).
 #[Index(columns: ['code_hash'], unique: true, name: 'uniq_api_oauth_grants_code')]
 #[Index(columns: ['refresh_key_hash'], unique: true, name: 'uniq_api_oauth_grants_refresh_key')]
 #[Index(columns: ['account_id', 'revoked_at'], name: 'idx_api_oauth_grants_account')]

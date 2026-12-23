@@ -59,35 +59,31 @@ final class OAuthTokens
         $this->codeRows->purgeExpired($now->modify('-1 day'));
         // Every token of a grant left unused this long has expired.
         $this->grants->purge($now->modify('-1 day'), $now->modify('-' . (self::REFRESH_SECONDS + 86400) . ' seconds'));
-        try {
-            $redeemed = $this->codes->redeem($code, $client->getId(), $redirectUri, $resource, $verifier, $client->getTenantId(), $now);
-        } catch (OAuthCodeRefused $e) {
-            // Asked of the grant first: it keeps the code's hash after the code itself is cleared away.
+        $key = self::random();
+        // One transaction: a failed write leaves the code to be tried again, and whoever ends the
+        // account's grants waits for the code this holds, then finds the grant (revokeAllOf()).
+        $answer = $this->grants->atomically(function () use ($code, $client, $redirectUri, $resource, $verifier, $key, $now): array|OAuthCodeRefused {
+            try {
+                $redeemed = $this->codes->redeem($code, $client->getId(), $redirectUri, $resource, $verifier, $client->getTenantId(), $now);
+            } catch (OAuthCodeRefused $e) {
+                // Returned, not thrown: a code shown with the wrong binding stays spent.
+                return $e;
+            }
+            $grant = self::grant($redeemed, $key, (string) $client->getClientName(), $now);
+            $this->grants->save($grant);
+
+            return [$grant, $this->issue($grant, $key, $now)];
+        });
+        if ($answer instanceof OAuthCodeRefused) {
+            // The grant keeps the code's hash after the code itself is cleared away.
             $grant = $this->grants->findByCode(hash('sha256', $code));
             if ($grant !== null && $grant->getTenantId() === $client->getTenantId()) {
                 $this->revoke($grant, $now);
-            } elseif ($e->replayed !== null) {
-                $this->revokeOfCode($e->replayed, $now);
             }
 
-            throw new OAuthTokenRefused($e->error, $e->getMessage());
+            throw new OAuthTokenRefused($answer->error, $answer->getMessage());
         }
-        $key = self::random();
-        $grant = self::grant($redeemed, $key, (string) $client->getClientName(), $now);
-        try {
-            $issued = $this->grants->atomically(function () use ($grant, $key, $now): IssuedOAuthTokens {
-                $this->grants->save($grant);
-
-                return $this->issue($grant, $key, $now);
-            });
-        } catch (\Throwable $e) {
-            // The code came again before its grant was written, and took the grant's place.
-            if ($this->grants->findByCode($redeemed->getCodeHash()) !== null) {
-                throw new OAuthTokenRefused('invalid_grant', 'The authorization code was already used.');
-            }
-
-            throw $e;
-        }
+        [$grant, $issued] = $answer;
         $this->notify(new MachineCredentialIssued($grant->getId(), $grant->getAccountId(), $grant->getTenantId(), $grant->getClientName()));
 
         return $issued;
@@ -151,28 +147,19 @@ final class OAuthTokens
         }
     }
 
-    /** Ends every grant of an account: its password was reset, or it is deleted. */
+    /**
+     * Ends every grant of an account: its password was reset, or it is deleted. Its codes go first:
+     * one not redeemed yet grants nothing, and one being redeemed is waited for.
+     */
     public function revokeAllOf(string $accountId, \DateTimeImmutable $now, bool $journal = true): void
     {
+        $this->codeRows->removeAllOf($accountId);
         foreach ($this->grants->findStandingOf($accountId) as $grant) {
             $journal ? $this->revoke($grant, $now) : $this->grants->revoke($grant->getId(), $now);
         }
     }
 
-    /**
-     * A code used twice before its first use has written the grant: a revoked one is put in its
-     * place. A code has one grant, so the first use then fails, or was in time and is ended here.
-     */
-    private function revokeOfCode(OAuthAuthorizationCode $code, \DateTimeImmutable $now): void
-    {
-        try {
-            $this->grants->save(self::grant($code, self::random(), '', $now, revokedAt: $now));
-        } catch (\Throwable $e) {
-            $this->revoke($this->grants->findByCode($code->getCodeHash()) ?? throw $e, $now);
-        }
-    }
-
-    private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName, \DateTimeImmutable $now, ?\DateTimeImmutable $revokedAt = null): OAuthGrant
+    private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName, \DateTimeImmutable $now): OAuthGrant
     {
         return new OAuthGrant(
             id: Uuid7::generate(),
@@ -185,7 +172,6 @@ final class OAuthTokens
             resource: $code->getResource(),
             scope: $code->getScope(),
             createdAt: $now,
-            revokedAt: $revokedAt,
         );
     }
 
