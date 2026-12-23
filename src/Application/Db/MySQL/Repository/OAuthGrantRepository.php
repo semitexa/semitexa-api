@@ -104,6 +104,14 @@ final class OAuthGrantRepository implements OAuthGrantRepositoryInterface
         )->rowCount === 1;
     }
 
+    public function revokeAllOf(string $accountId, \DateTimeImmutable $at): void
+    {
+        $this->orm->getQueryAdapter()->execute(
+            'UPDATE api_oauth_grants SET revoked_at = :at WHERE account_id = :account AND revoked_at IS NULL',
+            ['at' => self::utc($at), 'account' => $accountId],
+        );
+    }
+
     public function purge(\DateTimeImmutable $expiredBefore, \DateTimeImmutable $idleSince): void
     {
         $adapter = $this->orm->getQueryAdapter();

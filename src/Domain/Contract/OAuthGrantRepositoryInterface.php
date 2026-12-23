@@ -34,6 +34,9 @@ interface OAuthGrantRepositoryInterface
     /** False when it was revoked already, or is not there. */
     public function revoke(string $grantId, \DateTimeImmutable $at): bool;
 
+    /** Ends every standing grant of the account, one committed after the caller's transaction began included. */
+    public function revokeAllOf(string $accountId, \DateTimeImmutable $at): void;
+
     /** Deletes tokens expired before $expiredBefore and grants not used since $idleSince. */
     public function purge(\DateTimeImmutable $expiredBefore, \DateTimeImmutable $idleSince): void;
 

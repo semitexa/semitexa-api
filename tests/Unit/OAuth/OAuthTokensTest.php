@@ -168,12 +168,13 @@ final class OAuthTokensTest extends TestCase
         $this->orm->getAdapter()->execute("CREATE TRIGGER full BEFORE INSERT ON api_oauth_tokens BEGIN SELECT RAISE(ABORT, 'disk full'); END");
         try {
             $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, new \DateTimeImmutable());
-            self::fail('stored nowhere');
-        } catch (OAuthTokenRefused $e) {
-            throw $e;
-        } catch (\Throwable) {
+            $failure = null;
+        } catch (\Throwable $e) {
+            $failure = $e->getMessage();
+        } finally {
             $this->orm->getAdapter()->execute('DROP TRIGGER full');
         }
+        self::assertStringContainsString('disk full', (string) $failure);
 
         self::assertSame(200, $this->post($this->codeForm($code))->getStatusCode());
         self::assertSame([1, 2], [$this->rows('api_oauth_grants'), $this->rows('api_oauth_tokens')]);

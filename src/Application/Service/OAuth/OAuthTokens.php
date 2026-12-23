@@ -154,9 +154,13 @@ final class OAuthTokens
     public function revokeAllOf(string $accountId, \DateTimeImmutable $now, bool $journal = true): void
     {
         $this->codeRows->removeAllOf($accountId);
-        foreach ($this->grants->findStandingOf($accountId) as $grant) {
-            $journal ? $this->revoke($grant, $now) : $this->grants->revoke($grant->getId(), $now);
+        if ($journal) {
+            foreach ($this->grants->findStandingOf($accountId) as $grant) {
+                $this->revoke($grant, $now);
+            }
         }
+        // An UPDATE sees what was committed since the caller's transaction first read; the list above may not.
+        $this->grants->revokeAllOf($accountId, $now);
     }
 
     private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName, \DateTimeImmutable $now): OAuthGrant

@@ -16,8 +16,10 @@ use Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Orm\Application\Service\Uuid7;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\OrmManager;
 use Swoole\Coroutine;
+use Swoole\Coroutine\Channel;
 use Swoole\Coroutine\WaitGroup;
 
 /** The same code, and the same refresh token, in several requests at once on InnoDB. */
@@ -116,17 +118,19 @@ final class OAuthTokenRacesMysqlTest extends TestCase
         $this->inCoroutines(function (OAuthTokens $tokens, OAuthClient $client, string $code, OrmManager $orm) use ($now): void {
             $both = new WaitGroup(2);
             $orders = [];
-            Coroutine::create(function () use ($orm, $tokens, $client, $code, $now, $both, &$orders): void {
+            $used = new Channel(1);
+            Coroutine::create(function () use ($orm, $tokens, $client, $code, $now, $both, $used, &$orders): void {
                 // The exchange, held open after it used the code.
-                $orm->getTransactionManager()->run(function () use ($tokens, $client, $code, $now, &$orders): void {
+                $orm->getTransactionManager()->run(function () use ($tokens, $client, $code, $now, $used, &$orders): void {
                     $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
+                    $used->push(true);
                     Coroutine::sleep(0.1);
                     $orders[] = 'granted';
                 });
                 $both->done();
             });
-            Coroutine::create(static function () use ($tokens, $now, $both, &$orders): void {
-                Coroutine::sleep(0.03);
+            Coroutine::create(static function () use ($tokens, $now, $both, $used, &$orders): void {
+                $used->pop(10);
                 $tokens->revokeAllOf('alice', $now);
                 $orders[] = 'ended';
                 $both->done();
@@ -134,6 +138,31 @@ final class OAuthTokenRacesMysqlTest extends TestCase
             $both->wait();
 
             self::assertSame(['granted', 'ended'], $orders, 'the end waits for the code in use');
+            $grants = $orm->getAdapter()->execute('SELECT revoked_at IS NOT NULL AS revoked FROM api_oauth_grants WHERE tenant_id = :t', ['t' => $this->tenant])->rows;
+            self::assertSame([['revoked' => 1]], $grants);
+        });
+    }
+
+    /** Review, api#57: a caller's transaction that had read before the grant was stored did not see it. */
+    #[Test]
+    public function a_grant_stored_after_the_ending_transaction_first_read_is_ended_too(): void
+    {
+        $now = new \DateTimeImmutable();
+        $this->inCoroutines(function (OAuthTokens $tokens, OAuthClient $client, string $code, OrmManager $orm) use ($now): void {
+            $read = new Channel(1);
+            $stored = new Channel(1);
+            Coroutine::create(static function () use ($tokens, $client, $code, $now, $read, $stored): void {
+                $read->pop(10);
+                $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
+                $stored->push(true);
+            });
+            $orm->getTransactionManager()->run(function (DatabaseAdapterInterface $db) use ($tokens, $now, $read, $stored): void {
+                $db->query('SELECT COUNT(*) FROM api_oauth_grants')->fetchAll();
+                $read->push(true);
+                self::assertTrue($stored->pop(10));
+                $tokens->revokeAllOf('alice', $now);
+            });
+
             $grants = $orm->getAdapter()->execute('SELECT revoked_at IS NOT NULL AS revoked FROM api_oauth_grants WHERE tenant_id = :t', ['t' => $this->tenant])->rows;
             self::assertSame([['revoked' => 1]], $grants);
         });

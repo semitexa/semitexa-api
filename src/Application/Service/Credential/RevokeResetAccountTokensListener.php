@@ -33,15 +33,21 @@ final class RevokeResetAccountTokensListener
 
     public function handle(UserPasswordReset $event): void
     {
-        if ($event->userId !== '' && isset($this->oauth)) {
-            $this->oauth->revokeAllOf($event->userId, new \DateTimeImmutable());
-        }
-        if ($event->userId === '' || !$this->credentials instanceof MachineCredentialOwnerStoreInterface) {
+        if ($event->userId === '') {
             return;
         }
-        foreach ($this->credentials->findOwnedBy($event->userId) as $token) {
-            if (!$token->isRevoked()) {
-                $this->issuer->revokeForAccount($token->getId(), $event->userId);
+        // Each kind is ended whether or not the other could be.
+        try {
+            if ($this->credentials instanceof MachineCredentialOwnerStoreInterface) {
+                foreach ($this->credentials->findOwnedBy($event->userId) as $token) {
+                    if (!$token->isRevoked()) {
+                        $this->issuer->revokeForAccount($token->getId(), $event->userId);
+                    }
+                }
+            }
+        } finally {
+            if (isset($this->oauth)) {
+                $this->oauth->revokeAllOf($event->userId, new \DateTimeImmutable());
             }
         }
     }
