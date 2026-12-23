@@ -367,6 +367,7 @@ final class OAuthTokensTest extends TestCase
             $before = $this->journal->count();
             foreach ([
                 'another application' => ['token' => $issued[$kind], 'client_id' => self::OTHER_CLIENT],
+                'the grant\'s key with another end' => ['token' => substr($issued['refresh_token'], 0, -43) . str_repeat('A', 43), 'client_id' => self::CLIENT],
                 'a token nobody was given' => ['token' => 'smx_oat_nothing', 'client_id' => self::CLIENT],
             ] as $whose => $form) {
                 $answer = $this->revoke($form);
@@ -376,7 +377,7 @@ final class OAuthTokensTest extends TestCase
 
             $answer = $this->revoke(['token' => $issued[$kind], 'client_id' => self::CLIENT, 'token_type_hint' => 'nonsense']);
             self::assertSame([200, '[]', 'no-store'], [$answer->getStatusCode(), $answer->getContent(), $answer->getHeaders()['Cache-Control'] ?? null], $kind);
-            self::assertNotTrue($this->use($issued['access_token'])?->success, $kind);
+            self::assertFalse($this->use($issued['access_token'])?->success, $kind);
             self::assertNull($this->refreshed($issued['refresh_token'], new \DateTimeImmutable()), $kind);
             self::assertSame(200, $this->revoke(['token' => $issued[$kind], 'client_id' => self::CLIENT])->getStatusCode(), 'again');
             self::assertSame([MachineCredentialRevoked::class], array_map(static fn (object $e): string => $e::class, array_slice($this->journal->getArrayCopy(), $before)), 'told once');
@@ -394,11 +395,12 @@ final class OAuthTokensTest extends TestCase
             $answer = $this->revoke($form);
             self::assertSame([400, 'invalid_request'], [$answer->getStatusCode(), $this->body($answer)['error']]);
         }
-        self::assertSame(0, $this->grantsWhere('revoked_at IS NOT NULL'));
+        self::assertSame(1, $this->grantsWhere('revoked_at IS NULL'), 'it stands');
+        self::assertTrue($this->use($issued['access_token'])?->success);
 
         putenv(OAuthIssuer::ENABLE . '=off');
         self::assertSame(404, $this->revoke(['token' => $issued['access_token'], 'client_id' => self::CLIENT])->getStatusCode());
-        self::assertSame(0, $this->grantsWhere('revoked_at IS NOT NULL'));
+        self::assertSame(1, $this->grantsWhere('revoked_at IS NULL'), 'it stands');
     }
 
     /** @param array<string, string> $form */

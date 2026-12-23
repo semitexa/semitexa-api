@@ -146,13 +146,9 @@ final class OAuthTokens
      */
     public function revokeByToken(#[\SensitiveParameter] string $token, string $clientId, string $tenantId, \DateTimeImmutable $now): void
     {
-        $key = self::refreshKey($token);
-        $access = $key === null ? $this->grants->findToken(hash('sha256', $token), OAuthToken::ACCESS) : null;
-        $grant = match (true) {
-            $key !== null => $this->grants->findByRefreshKey(hash('sha256', $key), $tenantId),
-            $access !== null => $this->grants->find($access->getGrantId(), $tenantId),
-            default => null,
-        };
+        $hash = hash('sha256', $token);
+        $row = $this->grants->findToken($hash, OAuthToken::ACCESS) ?? $this->grants->findToken($hash, OAuthToken::REFRESH);
+        $grant = $row === null ? null : $this->grants->find($row->getGrantId(), $tenantId);
         if ($grant !== null && hash_equals($grant->getClientId(), $clientId)) {
             $this->revoke($grant, $now);
         }
