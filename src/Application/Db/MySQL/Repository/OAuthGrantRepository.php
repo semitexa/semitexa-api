@@ -44,9 +44,9 @@ final class OAuthGrantRepository implements OAuthGrantRepositoryInterface
         return $grant instanceof OAuthGrant ? $grant : null;
     }
 
-    public function findByCode(string $codeId): ?OAuthGrant
+    public function findByCode(string $codeHash): ?OAuthGrant
     {
-        $grant = $this->grants()->findOneBy(['codeId' => $codeId]);
+        $grant = $this->grants()->findOneBy(['codeHash' => $codeHash]);
 
         return $grant instanceof OAuthGrant ? $grant : null;
     }
@@ -100,7 +100,10 @@ final class OAuthGrantRepository implements OAuthGrantRepositoryInterface
     public function purge(\DateTimeImmutable $expiredBefore, \DateTimeImmutable $idleSince): void
     {
         $adapter = $this->orm->getQueryAdapter();
-        $adapter->execute('DELETE FROM api_oauth_tokens WHERE expires_at < :before', ['before' => self::utc($expiredBefore)]);
+        $adapter->execute(
+            'DELETE FROM api_oauth_tokens WHERE expires_at < :before AND (used_at IS NULL OR expires_at < :idle)',
+            ['before' => self::utc($expiredBefore), 'idle' => self::utc($idleSince)],
+        );
         $adapter->execute('DELETE FROM api_oauth_grants WHERE COALESCE(last_used_at, created_at) < :idle', ['idle' => self::utc($idleSince)]);
     }
 

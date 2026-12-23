@@ -14,7 +14,7 @@ use Semitexa\Orm\Metadata\HasRelationReferences;
 
 #[FromTable(name: 'api_oauth_grants')]
 // One code, one grant: a replayed code finds what it granted, or takes its place (OAuthTokens).
-#[Index(columns: ['code_id'], unique: true, name: 'uniq_api_oauth_grants_code')]
+#[Index(columns: ['code_hash'], unique: true, name: 'uniq_api_oauth_grants_code')]
 #[Index(columns: ['account_id', 'revoked_at'], name: 'idx_api_oauth_grants_account')]
 final readonly class OAuthGrantResourceModel
 {
@@ -25,8 +25,8 @@ final readonly class OAuthGrantResourceModel
         #[PrimaryKey(strategy: 'uuid')]
         #[Column(type: MySqlType::Binary, length: 16)]
         public string $id,
-        #[Column(name: 'code_id', type: MySqlType::Varchar, length: 36)]
-        public string $codeId,
+        #[Column(name: 'code_hash', type: MySqlType::Varchar, length: 64)]
+        public string $codeHash,
         #[Column(name: 'tenant_id', type: MySqlType::Varchar, length: 64)]
         public string $tenantId,
         #[Column(name: 'client_id', type: MySqlType::Varchar, length: 36)]

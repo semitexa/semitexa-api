@@ -12,7 +12,7 @@ final readonly class OAuthGrant
 {
     public function __construct(
         private string $id,
-        private string $codeId,
+        private string $codeHash,
         private string $tenantId,
         private string $clientId,
         private string $clientName,
@@ -29,9 +29,9 @@ final readonly class OAuthGrant
         return $this->id;
     }
 
-    public function getCodeId(): string
+    public function getCodeHash(): string
     {
-        return $this->codeId;
+        return $this->codeHash;
     }
 
     public function getTenantId(): string

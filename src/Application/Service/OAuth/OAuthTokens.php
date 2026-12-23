@@ -55,14 +55,17 @@ final class OAuthTokens
     /** @throws OAuthTokenRefused */
     public function fromCode(#[\SensitiveParameter] string $code, OAuthClient $client, string $redirectUri, string $resource, #[\SensitiveParameter] string $verifier, \DateTimeImmutable $now): IssuedOAuthTokens
     {
-        // A day past its minute a code is still known, so a copy of it used late still ends the grant.
         $this->codeRows->purgeExpired($now->modify('-1 day'));
         // Every token of a grant left unused this long has expired.
         $this->grants->purge($now->modify('-1 day'), $now->modify('-' . (self::REFRESH_SECONDS + 86400) . ' seconds'));
         try {
             $redeemed = $this->codes->redeem($code, $client->getId(), $redirectUri, $resource, $verifier, $client->getTenantId(), $now);
         } catch (OAuthCodeRefused $e) {
-            if ($e->replayed !== null) {
+            // Asked of the grant first: it keeps the code's hash after the code itself is cleared away.
+            $grant = $this->grants->findByCode(hash('sha256', $code));
+            if ($grant !== null && $grant->getTenantId() === $client->getTenantId()) {
+                $this->revoke($grant, $now);
+            } elseif ($e->replayed !== null) {
                 $this->revokeOfCode($e->replayed, $now);
             }
 
@@ -77,7 +80,7 @@ final class OAuthTokens
             });
         } catch (\Throwable $e) {
             // The code came again before its grant was written, and took the grant's place.
-            if ($this->grants->findByCode($redeemed->getId()) !== null) {
+            if ($this->grants->findByCode($redeemed->getCodeHash()) !== null) {
                 throw new OAuthTokenRefused('invalid_grant', 'The authorization code was already used.');
             }
 
@@ -98,7 +101,8 @@ final class OAuthTokens
         $token = $this->grants->findToken(hash('sha256', $refreshToken), OAuthToken::REFRESH);
         $grant = $token === null ? null : $this->grants->find($token->getGrantId(), $tenantId);
         // Another client's or site's token looks like one that is not there, and is not spent.
-        if ($token === null || $grant === null || $grant->isRevoked() || !hash_equals($grant->getClientId(), $clientId) || $token->getExpiresAt() <= $now) {
+        if ($token === null || $grant === null || $grant->isRevoked() || !hash_equals($grant->getClientId(), $clientId)
+            || ($token->getUsedAt() === null && $token->getExpiresAt() <= $now)) {
             throw new OAuthTokenRefused('invalid_grant', 'The refresh token is not valid.');
         }
         if ($resource !== null && $resource !== $grant->getResource()) {
@@ -152,29 +156,23 @@ final class OAuthTokens
     }
 
     /**
-     * A code used twice ends what it granted. When its first use has not written the grant yet, a
-     * revoked one is put in its place: a code has one grant, so the first use then fails.
+     * A code used twice before its first use has written the grant: a revoked one is put in its
+     * place. A code has one grant, so the first use then fails, or was in time and is ended here.
      */
     private function revokeOfCode(OAuthAuthorizationCode $code, \DateTimeImmutable $now): void
     {
-        $grant = $this->grants->findByCode($code->getId());
-        if ($grant === null) {
-            try {
-                $this->grants->save(self::grant($code, '', $now, revokedAt: $now));
-
-                return;
-            } catch (\Throwable $e) {
-                $grant = $this->grants->findByCode($code->getId()) ?? throw $e;
-            }
+        try {
+            $this->grants->save(self::grant($code, '', $now, revokedAt: $now));
+        } catch (\Throwable $e) {
+            $this->revoke($this->grants->findByCode($code->getCodeHash()) ?? throw $e, $now);
         }
-        $this->revoke($grant, $now);
     }
 
     private static function grant(OAuthAuthorizationCode $code, string $clientName, \DateTimeImmutable $now, ?\DateTimeImmutable $revokedAt = null): OAuthGrant
     {
         return new OAuthGrant(
             id: Uuid7::generate(),
-            codeId: $code->getId(),
+            codeHash: $code->getCodeHash(),
             tenantId: $code->getTenantId(),
             clientId: $code->getClientId(),
             clientName: $clientName !== '' ? $clientName : 'An application',

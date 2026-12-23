@@ -17,6 +17,7 @@ use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener
 use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizationCodes;
 use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeRequest;
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
+use Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Auth\OAuthAccessTokenHandler;
@@ -76,7 +77,7 @@ final class OAuthTokensTest extends TestCase
             'api_oauth_clients (id BLOB PRIMARY KEY, tenant_id VARCHAR(64), client_name VARCHAR(255) NULL, redirect_uris_json TEXT, created_at DATETIME, last_used_at DATETIME NULL)',
             'api_oauth_codes (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), account_id VARCHAR(64), redirect_uri VARCHAR(2000),
                 code_challenge VARCHAR(128), resource VARCHAR(2000), scope VARCHAR(255), expires_at DATETIME, created_at DATETIME, redeemed_at DATETIME NULL)',
-            'api_oauth_grants (id BLOB PRIMARY KEY, code_id VARCHAR(36) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), client_name VARCHAR(255), account_id VARCHAR(64),
+            'api_oauth_grants (id BLOB PRIMARY KEY, code_hash VARCHAR(64) UNIQUE, tenant_id VARCHAR(64), client_id VARCHAR(36), client_name VARCHAR(255), account_id VARCHAR(64),
                 resource VARCHAR(2000), scope VARCHAR(255), created_at DATETIME, last_used_at DATETIME NULL, revoked_at DATETIME NULL)',
             'api_oauth_tokens (id BLOB PRIMARY KEY, grant_id VARCHAR(36), kind VARCHAR(8), token_hash VARCHAR(64) UNIQUE, expires_at DATETIME, created_at DATETIME, used_at DATETIME NULL)',
         ] as $table) {
@@ -223,6 +224,33 @@ final class OAuthTokensTest extends TestCase
         }
     }
 
+    /** Review, api#57: the copy comes after the code's row is cleared away, or after the token's own expiry. */
+    #[Test]
+    public function a_late_copy_of_a_code_or_of_a_spent_refresh_token_still_ends_the_grant(): void
+    {
+        foreach (['code', 'refresh token'] as $copied) {
+            $now = new \DateTimeImmutable();
+            $code = $this->code($now);
+            $first = $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+            $renewed = $this->refreshed($first->refreshToken, $now->modify('+29 days'));
+            self::assertNotNull($renewed);
+            $late = $now->modify('+31 days 2 hours');
+            // Another connection's exchange clears away what expired.
+            $this->tokens->fromCode($this->code($late), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
+            if ($copied === 'code') {
+                try {
+                    $this->tokens->fromCode($code, $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $late);
+                    self::fail('exchanged again');
+                } catch (OAuthTokenRefused $e) {
+                    self::assertSame('Unknown authorization code.', $e->getMessage());
+                }
+            } else {
+                self::assertNull($this->refreshed($first->refreshToken, $late));
+            }
+            self::assertNull($this->refreshed($renewed->refreshToken, $late), $copied);
+        }
+    }
+
     #[Test]
     public function tokens_expire_and_are_cleared_away_with_their_grant(): void
     {
@@ -261,7 +289,7 @@ final class OAuthTokensTest extends TestCase
     {
         try {
             return $this->tokens->refresh($token, $client, $tenant, $resource, $at);
-        } catch (\Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused) {
+        } catch (OAuthTokenRefused) {
             return null;
         }
     }
