@@ -140,6 +140,24 @@ final class OAuthTokens
         return $grant !== null && !$grant->isRevoked() && $grant->getResource() === $resource ? $grant : null;
     }
 
+    /**
+     * Ends the grant an access or a refresh token belongs to, when it is $clientId's on this site; any
+     * other token changes nothing. A spent refresh token still does: its application is leaving.
+     */
+    public function revokeByToken(#[\SensitiveParameter] string $token, string $clientId, string $tenantId, \DateTimeImmutable $now): void
+    {
+        $key = self::refreshKey($token);
+        $access = $key === null ? $this->grants->findToken(hash('sha256', $token), OAuthToken::ACCESS) : null;
+        $grant = match (true) {
+            $key !== null => $this->grants->findByRefreshKey(hash('sha256', $key), $tenantId),
+            $access !== null => $this->grants->find($access->getGrantId(), $tenantId),
+            default => null,
+        };
+        if ($grant !== null && hash_equals($grant->getClientId(), $clientId)) {
+            $this->revoke($grant, $now);
+        }
+    }
+
     public function revoke(OAuthGrant $grant, \DateTimeImmutable $now): void
     {
         if ($this->grants->revoke($grant->getId(), $now)) {
