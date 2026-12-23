@@ -22,6 +22,7 @@ use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Auth\OAuthAccessTokenHandler;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Auth\Domain\Contract\UserProviderInterface;
 use Semitexa\Core\Auth\AuthenticatableInterface;
@@ -114,6 +115,20 @@ final class OAuthTokensTest extends TestCase
         foreach ($this->saved as $key => $value) {
             putenv($value === false ? $key : "{$key}={$value}");
         }
+    }
+
+    /** Review, api#57: a list that could not be read for the journal left every grant standing. */
+    #[Test]
+    public function the_grants_end_even_when_they_cannot_be_listed_for_the_journal(): void
+    {
+        $now = new \DateTimeImmutable();
+        $grants = $this->createMock(OAuthGrantRepositoryInterface::class);
+        $grants->method('findStandingOf')->willThrowException(new \RuntimeException('Lock wait timeout exceeded'));
+        $grants->expects(self::once())->method('revokeAllOf')->with('alice', $now);
+        self::set($this->tokens, 'grants', $grants);
+
+        $this->expectExceptionMessage('Lock wait timeout exceeded');
+        $this->tokens->revokeAllOf('alice', $now);
     }
 
     #[Test]

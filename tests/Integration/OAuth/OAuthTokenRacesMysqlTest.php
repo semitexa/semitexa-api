@@ -189,6 +189,7 @@ final class OAuthTokenRacesMysqlTest extends TestCase
                 }
             });
             $orm->getTransactionManager()->run(function (DatabaseAdapterInterface $db) use ($tokens, $now, $read, $stored, $told): void {
+                self::assertSame([['level' => 'REPEATABLE-READ']], $db->query('SELECT @@transaction_isolation AS level')->fetchAll(), 'another level sees the grant without the lock');
                 $db->query('SELECT COUNT(*) FROM api_oauth_grants')->fetchAll();
                 $read->push(true);
                 self::assertTrue($stored->pop(10));
