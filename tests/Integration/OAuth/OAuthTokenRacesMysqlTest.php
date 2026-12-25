@@ -91,7 +91,7 @@ final class OAuthTokenRacesMysqlTest extends TestCase
         $now = new \DateTimeImmutable();
         $this->inCoroutines(function (OAuthTokens $tokens, OAuthClient $client, string $code) use ($now): void {
             $first = $tokens->fromCode($code, $client, self::REDIRECT, self::RESOURCE, self::VERIFIER, $now);
-            $answers = $this->atOnce(fn (): IssuedOAuthTokens => $tokens->refresh($first->refreshToken, $client->getId(), $this->tenant, null, $now));
+            $answers = $this->atOnce(fn (): IssuedOAuthTokens => $tokens->refresh($first->refreshToken, $client->getId(), $this->tenant, dirname(self::RESOURCE), null, $now));
 
             self::assertCount(self::REQUESTS, $answers);
             foreach ($answers as $answer) {

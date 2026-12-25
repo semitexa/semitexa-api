@@ -122,6 +122,22 @@ final class OAuthRegistrationTest extends TestCase
         self::assertSame(0, $this->clients->countForTenant('default'));
     }
 
+    /** tk-oauth-issuer-per-tenant: a site takes registrations at its own address, and they are its own. */
+    #[Test]
+    public function a_connector_registers_with_a_site_at_that_sites_address_alone(): void
+    {
+        foreach (['TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example', 'TENANT_MUSEUM_PUBLIC_DOMAIN' => 'museum.example'] as $key => $domain) {
+            $this->saved[$key] = getenv($key);
+            putenv("{$key}={$domain}");
+        }
+
+        foreach (['shop.example', 'museum.example'] as $elsewhere) {
+            self::assertSame(404, $this->register(['redirect_uris' => [self::CLAUDE]], host: $elsewhere, site: 'cloud')->getStatusCode(), $elsewhere);
+        }
+        self::assertSame(201, $this->register(['redirect_uris' => [self::CLAUDE]], host: 'cloud.example', site: 'cloud')->getStatusCode());
+        self::assertSame([1, 0, 0], array_map($this->clients->countForTenant(...), ['cloud', 'museum', 'default']));
+    }
+
     #[Test]
     public function unused_clients_expire_and_a_full_site_refuses_more(): void
     {
@@ -402,9 +418,12 @@ final class OAuthRegistrationTest extends TestCase
     }
 
     /** @param array<string, mixed>|null $request */
-    private function register(?array $request, ?string $raw = null, string $host = 'shop.example'): ResourceResponse
+    private function register(?array $request, ?string $raw = null, string $host = 'shop.example', ?string $site = null): ResourceResponse
     {
         $handler = new OAuthRegisterHandler();
+        if ($site !== null) {
+            (new \ReflectionProperty($handler, 'tenantContextStore'))->setValue($handler, new SiteOfItsOwnStore($site));
+        }
         $content = $raw ?? json_encode($request, JSON_THROW_ON_ERROR);
         (new \ReflectionProperty($handler, 'request'))->setValue($handler, new Request('POST', '/oauth/register', ['Host' => $host, 'Content-Type' => 'application/json'], [], [], [], [], $content));
         (new \ReflectionProperty($handler, 'clients'))->setValue($handler, $this->clients);

@@ -12,6 +12,8 @@ use Semitexa\Core\Contract\TypedHandlerInterface;
 use Semitexa\Core\Discovery\RouteRegistry;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\Request;
+use Semitexa\Core\Tenant\TenantContextAccess;
+use Semitexa\Core\Tenant\TenantContextStoreInterface;
 
 #[AsPayloadHandler(payload: OAuthProtectedRootResourcePayload::class, resource: ResourceResponse::class)]
 final class OAuthProtectedRootResourceHandler implements TypedHandlerInterface
@@ -22,8 +24,13 @@ final class OAuthProtectedRootResourceHandler implements TypedHandlerInterface
     #[InjectAsReadonly]
     protected RouteRegistry $routes;
 
+    #[InjectAsReadonly]
+    protected TenantContextStoreInterface $tenantContextStore;
+
     public function handle(OAuthProtectedRootResourcePayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        return OAuthProtectedResourceHandler::document($this->request, $this->routes, '/', $resource);
+        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
+
+        return OAuthProtectedResourceHandler::document($this->request, $tenant, $this->routes, '/', $resource);
     }
 }

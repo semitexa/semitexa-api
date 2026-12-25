@@ -10,7 +10,7 @@ use Semitexa\Core\Csrf\Attribute\CsrfExempt;
 use Semitexa\Core\Http\Response\ResourceResponse;
 
 /**
- * The OAuth revocation endpoint (RFC 7009): an application disconnects itself. 404 unless OAUTH_SERVER=on.
+ * The OAuth revocation endpoint (RFC 7009): an application disconnects itself. 404 unless OAUTH_SERVER has the site.
  *
  * The handler reads the form. No session takes part, so no CSRF token: what admits a request is the
  * token it gives back.

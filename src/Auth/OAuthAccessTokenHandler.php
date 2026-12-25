@@ -43,8 +43,8 @@ final class OAuthAccessTokenHandler implements AuthHandlerInterface
         if ($request === null || !str_starts_with($header, $bearer)) {
             return null;
         }
-        $issuer = OAuthIssuer::for($request);
         $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
+        $issuer = OAuthIssuer::for($request, $tenant);
         $grant = $issuer === null ? null : $this->tokens->accessTo(substr($header, strlen('Bearer ')), $tenant, $issuer . $request->getPath(), new \DateTimeImmutable());
         if ($grant === null) {
             return AuthResult::failed('The access token is not valid here.');

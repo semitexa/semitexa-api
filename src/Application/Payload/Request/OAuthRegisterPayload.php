@@ -10,7 +10,7 @@ use Semitexa\Core\Csrf\Attribute\CsrfExempt;
 use Semitexa\Core\Http\Response\ResourceResponse;
 
 /**
- * OAuth dynamic client registration (RFC 7591). 404 unless OAUTH_SERVER=on.
+ * OAuth dynamic client registration (RFC 7591). 404 unless OAUTH_SERVER has the site.
  *
  * The body is read whole by the handler, which answers in RFC 7591's error format; no
  * session takes part (a connector registers from its server), so no CSRF token either.

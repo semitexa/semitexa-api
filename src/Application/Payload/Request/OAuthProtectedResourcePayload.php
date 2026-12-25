@@ -10,7 +10,7 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 
 /**
  * RFC 9728 metadata of the protected resource at the path after the prefix
- * (`/.well-known/oauth-protected-resource/mcp` describes `/mcp`). 404 unless OAUTH_SERVER=on
+ * (`/.well-known/oauth-protected-resource/mcp` describes `/mcp`). 404 unless OAUTH_SERVER has the site
  * and a #[RequiresScope] route lives at that path.
  */
 #[AsPublicPayload(
