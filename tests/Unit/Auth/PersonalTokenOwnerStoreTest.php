@@ -10,6 +10,7 @@ use Semitexa\Api\Application\Db\MySQL\Repository\MachineCredentialRepository;
 use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
 use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
+use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
 use Semitexa\Core\Auth\Event\UserPasswordReset;
 use Semitexa\Core\Event\EventDispatcherInterface;
@@ -121,6 +122,30 @@ final class PersonalTokenOwnerStoreTest extends TestCase
             static fn (object $e): string => $e instanceof MachineCredentialRevoked ? $e->getCredentialId() : $e::class,
             $events->sent,
         ));
+    }
+
+    #[Test]
+    public function a_reset_password_ends_the_tokens_even_when_none_can_be_ended_by_itself(): void
+    {
+        $tokens = [$this->token('alice', '-2 days'), $this->token('alice', '-1 day')];
+        $bobs = $this->token('bob', '-1 day');
+        $refusing = $this->createStub(MachineCredentialRepositoryInterface::class);
+        $refusing->method('findById')->willThrowException(new \RuntimeException('Deadlock found'));
+        $issuer = new MachineCredentialIssuer();
+        (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $refusing);
+        $listener = new RevokeResetAccountTokensListener();
+        (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $this->store);
+        (new \ReflectionProperty($listener, 'issuer'))->setValue($listener, $issuer);
+
+        try {
+            $listener->handle(new UserPasswordReset('alice', 'museum'));
+            $told = null;
+        } catch (\RuntimeException $e) {
+            $told = $e->getMessage();
+        }
+
+        self::assertSame('Deadlock found', $told);
+        self::assertSame([true, true, false], array_map(fn (string $id): ?bool => $this->store->findById($id)?->isRevoked(), [...$tokens, $bobs]));
     }
 
     private function token(?string $owner, string $created): string

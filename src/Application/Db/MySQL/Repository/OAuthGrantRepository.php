@@ -11,6 +11,8 @@ use Semitexa\Api\Domain\Model\OAuthGrant;
 use Semitexa\Api\Domain\Model\OAuthToken;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\QueryResult;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Query\Direction;
@@ -109,10 +111,11 @@ final class OAuthGrantRepository implements OAuthGrantRepositoryInterface
 
     public function revokeAllOf(string $accountId, \DateTimeImmutable $at): void
     {
-        $this->orm->getQueryAdapter()->execute(
+        // Again after a deadlock with a refresh, for one: nobody comes back to end them later.
+        $this->orm->getTransactionManager()->runWithRetry(static fn (DatabaseAdapterInterface $db): QueryResult => $db->execute(
             'UPDATE api_oauth_grants SET revoked_at = :at WHERE account_id = :account AND revoked_at IS NULL',
             ['at' => self::utc($at), 'account' => $accountId],
-        );
+        ));
     }
 
     public function purge(\DateTimeImmutable $expiredBefore, \DateTimeImmutable $idleSince): void

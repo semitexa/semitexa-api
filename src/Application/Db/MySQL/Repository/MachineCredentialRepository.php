@@ -12,6 +12,7 @@ use Semitexa\Api\Domain\Contract\MachineCredentialUsageRecorderInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
 use Semitexa\Orm\Application\Service\Uuid7;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Query\Direction;
@@ -99,10 +100,10 @@ final class MachineCredentialRepository implements MachineCredentialRepositoryIn
             return 0;
         }
 
-        return $this->orm()->getQueryAdapter()->execute(
+        return $this->orm()->getTransactionManager()->runWithRetry(static fn (DatabaseAdapterInterface $db): int => $db->execute(
             'UPDATE api_machine_credentials SET revoked_at = :at WHERE owner_user_id = :owner AND revoked_at IS NULL',
             ['at' => $at->format('Y-m-d H:i:s'), 'owner' => $ownerUserId],
-        )->rowCount;
+        )->rowCount);
     }
 
     public function findAllActive(?string $tenantId = null): array

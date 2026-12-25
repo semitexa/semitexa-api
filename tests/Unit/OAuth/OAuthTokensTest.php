@@ -24,6 +24,7 @@ use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Auth\OAuthAccessTokenHandler;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
 use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
 use Semitexa\Api\Domain\Model\OAuthClient;
 use Semitexa\Auth\Domain\Contract\UserProviderInterface;
@@ -131,6 +132,27 @@ final class OAuthTokensTest extends TestCase
 
         $this->expectExceptionMessage('Lock wait timeout exceeded');
         $this->tokens->revokeAllOf('alice', $now);
+    }
+
+    #[Test]
+    public function the_grants_end_even_when_the_codes_could_not_be_removed(): void
+    {
+        $now = new \DateTimeImmutable();
+        $issued = $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+        self::assertNotNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now));
+        $codes = $this->createStub(OAuthAuthorizationCodeRepositoryInterface::class);
+        $codes->method('removeAllOf')->willThrowException(new \RuntimeException('Lock wait timeout exceeded'));
+        self::set($this->tokens, 'codeRows', $codes);
+
+        try {
+            $this->tokens->revokeAllOf('alice', $now);
+            $told = null;
+        } catch (\RuntimeException $e) {
+            $told = $e->getMessage();
+        }
+
+        self::assertSame('Lock wait timeout exceeded', $told);
+        self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now));
     }
 
     #[Test]

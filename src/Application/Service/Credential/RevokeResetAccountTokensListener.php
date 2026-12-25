@@ -39,16 +39,26 @@ final class RevokeResetAccountTokensListener
         // Each kind is ended whether or not the other could be.
         try {
             if ($this->credentials instanceof MachineCredentialOwnerStoreInterface) {
-                foreach ($this->credentials->findOwnedBy($event->userId) as $token) {
-                    if (!$token->isRevoked()) {
-                        $this->issuer->revokeForAccount($token->getId(), $event->userId);
-                    }
-                }
+                $this->endTokensOf($event->userId, $this->credentials);
             }
         } finally {
             if (isset($this->oauth)) {
                 $this->oauth->revokeAllOf($event->userId, new \DateTimeImmutable());
             }
+        }
+    }
+
+    private function endTokensOf(string $accountId, MachineCredentialOwnerStoreInterface $credentials): void
+    {
+        try {
+            foreach ($credentials->findOwnedBy($accountId) as $token) {
+                if (!$token->isRevoked()) {
+                    $this->issuer->revokeForAccount($token->getId(), $accountId);
+                }
+            }
+        } finally {
+            // One that could not be ended by itself, and reported, keeps neither itself nor the rest.
+            $credentials->revokeAllOwnedBy($accountId, new \DateTimeImmutable());
         }
     }
 }

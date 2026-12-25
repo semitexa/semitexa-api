@@ -171,13 +171,13 @@ final class OAuthTokens
      */
     public function revokeAllOf(string $accountId, \DateTimeImmutable $now, bool $journal = true): void
     {
-        $this->codeRows->removeAllOf($accountId);
         try {
+            $this->codeRows->removeAllOf($accountId);
             foreach ($journal ? $this->grants->findStandingOf($accountId) : [] as $grant) {
                 $this->revoke($grant, $now);
             }
         } finally {
-            // Also when nothing is journalled or the list could not be read, and for a grant stored since.
+            // Also when nothing is journalled or something before could not be done, and for a grant stored since.
             $this->grants->revokeAllOf($accountId, $now);
         }
     }
