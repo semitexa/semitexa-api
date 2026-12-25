@@ -153,6 +153,30 @@ final class OAuthTokensTest extends TestCase
 
         self::assertSame('Lock wait timeout exceeded', $told);
         self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now));
+        self::assertSame([MachineCredentialIssued::class, MachineCredentialRevoked::class], array_map(get_class(...), $this->journal->getArrayCopy()), 'and the journal names it');
+    }
+
+    #[Test]
+    public function a_grant_that_could_not_be_ended_is_not_reported_as_ended(): void
+    {
+        $now = new \DateTimeImmutable();
+        $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
+        $rows = new OAuthGrantRepository();
+        self::set($rows, 'orm', $this->orm);
+        $grants = $this->createStub(OAuthGrantRepositoryInterface::class);
+        $grants->method('findStandingOf')->willReturnCallback($rows->findStandingOf(...));
+        $grants->method('revokeAllOf')->willThrowException(new \RuntimeException('Lock wait timeout exceeded'));
+        self::set($this->tokens, 'grants', $grants);
+
+        try {
+            $this->tokens->revokeAllOf('alice', $now);
+            $told = null;
+        } catch (\RuntimeException $e) {
+            $told = $e->getMessage();
+        }
+
+        self::assertSame('Lock wait timeout exceeded', $told);
+        self::assertSame([MachineCredentialIssued::class], array_map(get_class(...), $this->journal->getArrayCopy()));
     }
 
     #[Test]
