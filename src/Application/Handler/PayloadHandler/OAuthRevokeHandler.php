@@ -43,7 +43,8 @@ final class OAuthRevokeHandler implements TypedHandlerInterface
 
     public function handle(OAuthRevokePayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        if (OAuthIssuer::for($this->request) === null) {
+        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
+        if (OAuthIssuer::for($this->request, $tenant) === null) {
             return OAuthMetadataResponse::notFound($resource);
         }
         $decision = $this->limiter->attempt(OAuthRevokePayload::class, self::PER_MINUTE, 60);
@@ -57,7 +58,6 @@ final class OAuthRevokeHandler implements TypedHandlerInterface
             return OAuthMetadataResponse::json($resource, ['error' => 'invalid_request', 'error_description' => 'token and client_id are required.'])
                 ->setStatusCode(400);
         }
-        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
         $this->tokens->revokeByToken($token, $clientId, $tenant, new \DateTimeImmutable());
 
         return OAuthMetadataResponse::json($resource, []);

@@ -71,7 +71,8 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
 
     public function handle(OAuthRegisterPayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        if (OAuthIssuer::for($this->request) === null) {
+        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
+        if (OAuthIssuer::for($this->request, $tenant) === null) {
             return OAuthMetadataResponse::notFound($resource);
         }
         $this->holdRateLimits();
@@ -88,7 +89,6 @@ final class OAuthRegisterHandler implements TypedHandlerInterface
                 ->setStatusCode(400);
         }
 
-        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
         $now = new \DateTimeImmutable();
         // Age, not admission: the day-old clients go whatever this registration's fate.
         $this->clients->purgeUnusedForTenant($tenant, $now->modify(self::UNUSED_CLIENT_LIFETIME));

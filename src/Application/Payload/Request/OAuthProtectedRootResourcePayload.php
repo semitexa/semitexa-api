@@ -10,7 +10,7 @@ use Semitexa\Core\Http\Response\ResourceResponse;
 
 /**
  * RFC 9728 metadata of a protected resource at `/` itself: the bare well-known path, which
- * the `{resource}` route cannot reach (review, api#51). 404 unless OAUTH_SERVER=on and a
+ * the `{resource}` route cannot reach (review, api#51). 404 unless OAUTH_SERVER has the site and a
  * #[RequiresScope] route lives at `/`.
  */
 #[AsPublicPayload(

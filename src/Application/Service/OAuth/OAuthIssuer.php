@@ -7,14 +7,22 @@ namespace Semitexa\Api\Application\Service\OAuth;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Core\Environment;
 use Semitexa\Core\Request;
+use Semitexa\Core\Tenant\DefaultTenantContextStore;
+use Semitexa\Core\Tenant\TenantContextAccess;
 
 /**
  * Who this site is to an OAuth client: the issuer and the resources it protects.
  *
- * Off unless the project sets OAUTH_SERVER=on. The issuer is APP_URL's origin and nothing a
- * request says: a client that trusts the metadata trusts its URLs, so a Host or
- * X-Forwarded-Host header must never choose them. A request that reached another host gets
- * no issuer at all, so one site's metadata is never served under another's name.
+ * Off unless the project sets OAUTH_SERVER: `on` for every site of the app, or the sites that
+ * have it, by tenant id (`cloud,museum`; the root site is `default`). The issuer is an address
+ * the project states and nothing a request says: a client that trusts the metadata trusts its
+ * URLs, so a Host or X-Forwarded-Host header must never choose them. A request that reached
+ * another host gets no issuer at all, so one site's metadata is never served under another's
+ * name.
+ *
+ * A site is at its TENANT_<ID>_PUBLIC_DOMAIN. APP_URL, which an app has once, is the root site's
+ * address, and that of a site with no public domain only when its host is among the site's own
+ * TENANT_<ID>_DOMAINS: a site reached at another's address by a header or a path has no issuer.
  *
  * A protected resource is a route carrying #[RequiresScope]: those are the only routes an
  * account's token reaches (RequiresScopeListener), so they are the only ones an OAuth client
@@ -30,34 +38,73 @@ final class OAuthIssuer
 
     private const METHODS = ['POST', 'GET', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
-    public static function enabled(): bool
+    /**
+     * The issuer for this request; null when the server is off here, the site states no address,
+     * or the request came to another host.
+     *
+     * @param string|null $tenantId the site, from a caller that uses the issuer together with it,
+     *                              so that both come from one place; without it, the current site
+     */
+    public static function for(Request $request, ?string $tenantId = null): ?string
     {
-        return strtolower(trim((string) Environment::getEnvValue(self::ENABLE, ''))) === 'on';
-    }
-
-    /** The issuer for this request; null when the server is off, unconfigured, or the request came to another host. */
-    public static function for(Request $request): ?string
-    {
-        if (!self::enabled()) {
-            return null;
-        }
-        $issuer = self::configured();
-        if ($issuer === null) {
+        $tenantId ??= TenantContextAccess::tenantIdOrDefault((new DefaultTenantContextStore())->tryGet());
+        if (!self::isServedOn($tenantId)) {
             return null;
         }
         $host = $request->getHost();
 
-        return $host !== '' && $host === parse_url($issuer, PHP_URL_HOST) ? $issuer : null;
+        return array_find(self::addressesOf($tenantId), static fn (string $issuer): bool => $host === parse_url($issuer, PHP_URL_HOST));
+    }
+
+    public static function isServedOn(string $tenantId): bool
+    {
+        $setting = strtolower(trim((string) Environment::getEnvValue(self::ENABLE, 'off')));
+
+        return $setting === 'on' || (!in_array($setting, ['', '0', 'off', 'false', 'no'], true)
+            && in_array(strtolower($tenantId), array_map(trim(...), explode(',', $setting)), true));
     }
 
     /**
-     * APP_URL as an issuer: an https origin with no path, query, fragment or credentials;
+     * Where the site is, as the project states it: its public address, and where a developer has it.
+     *
+     * @return list<string>
+     */
+    private static function addressesOf(string $tenantId): array
+    {
+        $public = self::domainsOf($tenantId, 'PUBLIC_DOMAIN', 'PUBLIC_DOMAINS')[0] ?? null;
+        $own = self::domainsOf($tenantId, 'DOMAIN', 'DOMAINS');
+        $address = self::origin($public === null ? (string) Environment::getEnvValue('APP_URL', '') : 'https://' . $public);
+        if ($public === null && $tenantId !== 'default' && !in_array(parse_url((string) $address, PHP_URL_HOST), array_map(self::hostOf(...), $own), true)) {
+            $address = null; // the app's address, and not one of this site's
+        }
+
+        return array_values(array_filter([$address, ...array_map(static fn (string $domain): ?string => self::origin('http://' . $domain), $own)]));
+    }
+
+    /** @return list<string> what the project states for the site under these names, in their order */
+    private static function domainsOf(string $tenantId, string ...$settings): array
+    {
+        $named = 'TENANT_' . strtoupper((string) preg_replace('/[^A-Z0-9_]+/i', '_', $tenantId)) . '_';
+        $stated = array_map(static fn (string $setting): string => (string) Environment::getEnvValue($named . $setting, ''), $settings);
+
+        return array_values(array_filter(array_map(trim(...), explode(',', strtolower(implode(',', $stated))))));
+    }
+
+    private static function hostOf(string $domain): ?string
+    {
+        $host = parse_url('http://' . $domain, PHP_URL_HOST);
+
+        return is_string($host) ? $host : null;
+    }
+
+    /**
+     * An address as an issuer: an https origin with no path, query, fragment or credentials;
      * plain http only for a host that never leaves the machine (localhost, a loopback
      * address, *.test, *.localhost), where a developer tries the flow.
      */
-    public static function configured(): ?string
+    private static function origin(string $url): ?string
     {
-        $parts = parse_url(trim((string) Environment::getEnvValue('APP_URL', '')));
+        $parts = parse_url(trim($url));
         if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])
             || isset($parts['user']) || isset($parts['pass']) || isset($parts['query']) || isset($parts['fragment'])
             || !in_array($parts['path'] ?? '', ['', '/'], true)) {

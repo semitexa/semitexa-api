@@ -165,6 +165,35 @@ final class OAuthTokensTest extends TestCase
         self::assertStringNotContainsString($access, $stored);
     }
 
+    /** tk-oauth-issuer-per-tenant: two sites of one app, each an authorization server at its own address. */
+    #[Test]
+    public function what_one_site_granted_opens_nothing_on_another_and_ends_at_its_own_alone(): void
+    {
+        foreach (['TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example', 'TENANT_MUSEUM_PUBLIC_DOMAIN' => 'museum.example'] as $key => $domain) {
+            $this->saved[$key] = getenv($key);
+            putenv("{$key}={$domain}");
+        }
+        $client = new OAuthClient('0193e9a0-0000-7000-8000-000000000003', 'cloud', 'Claude', [self::CLAUDE], new \DateTimeImmutable());
+        $this->clients->save($client);
+        $resource = 'https://cloud.example/mcp';
+        $code = $this->codes->issue(new OAuthAuthorizeRequest($client, 'cloud', self::CLAUDE, self::CHALLENGE, $resource, 'mcp', null), 'alice', new \DateTimeImmutable());
+        $form = ['client_id' => $client->getId(), 'resource' => $resource] + $this->codeForm($code);
+
+        self::assertSame([404, 404], [$this->post($form, 'shop.example', 'cloud')->getStatusCode(), $this->post($form, 'museum.example', 'cloud')->getStatusCode()]);
+        self::assertSame('invalid_client', $this->body($this->post($form, 'museum.example', 'museum'))['error'] ?? null);
+        $issued = $this->body($this->post($form, 'cloud.example', 'cloud'));
+
+        $opens = fn (string $host, string $site): ?bool => $this->use($issued['access_token'], host: $host, account: new OAuthMember('alice', $site), site: $site)?->success;
+        self::assertTrue($opens('cloud.example', 'cloud'));
+        self::assertSame([false, false, false], [$opens('museum.example', 'museum'), $opens('museum.example', 'cloud'), $opens('cloud.example', 'museum')]);
+
+        $end = ['token' => $issued['access_token'], 'client_id' => $client->getId()];
+        self::assertSame([404, 404, 200], [$this->revoke($end, 'shop.example', 'cloud')->getStatusCode(), $this->revoke($end, 'cloud.example', 'museum')->getStatusCode(), $this->revoke($end, 'museum.example', 'museum')->getStatusCode()]);
+        self::assertTrue($opens('cloud.example', 'cloud'), 'no other site ends it');
+        self::assertSame(200, $this->revoke($end, 'cloud.example', 'cloud')->getStatusCode());
+        self::assertFalse($opens('cloud.example', 'cloud'));
+    }
+
     #[Test]
     public function a_code_used_twice_ends_what_it_granted(): void
     {
@@ -404,10 +433,11 @@ final class OAuthTokensTest extends TestCase
     }
 
     /** @param array<string, string> $form */
-    private function revoke(array $form): ResourceResponse
+    private function revoke(array $form, string $host = 'shop.example', ?string $site = null): ResourceResponse
     {
         $handler = new OAuthRevokeHandler();
-        self::set($handler, 'request', new Request('POST', '/oauth/revoke', ['Host' => 'shop.example'], [], $form, [], []));
+        self::at($site, $handler);
+        self::set($handler, 'request', new Request('POST', '/oauth/revoke', ['Host' => $host], [], $form, [], []));
         self::set($handler, 'tokens', $this->tokens);
         self::set($handler, 'limiter', $this->limiter);
 
@@ -415,10 +445,11 @@ final class OAuthTokensTest extends TestCase
     }
 
     /** @param array<string, string> $form */
-    private function post(array $form): ResourceResponse
+    private function post(array $form, string $host = 'shop.example', ?string $site = null): ResourceResponse
     {
         $handler = new OAuthTokenHandler();
-        self::set($handler, 'request', new Request('POST', '/oauth/token', ['Host' => 'shop.example'], [], $form, [], []));
+        self::at($site, $handler);
+        self::set($handler, 'request', new Request('POST', '/oauth/token', ['Host' => $host], [], $form, [], []));
         self::set($handler, 'clients', $this->clients);
         self::set($handler, 'tokens', $this->tokens);
         self::set($handler, 'limiter', $this->limiter);
@@ -435,9 +466,10 @@ final class OAuthTokensTest extends TestCase
         return $body;
     }
 
-    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default')): ?AuthResult
+    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default'), ?string $site = null): ?AuthResult
     {
         $handler = new OAuthAccessTokenHandler();
+        self::at($site, $handler);
         self::set($handler, 'tokens', $this->tokens);
         self::set($handler, 'users', new OAuthMembers($account));
 
@@ -445,6 +477,13 @@ final class OAuthTokensTest extends TestCase
             public function __construct(private readonly Request $request) {}
             public function getHttpRequest(): Request { return $this->request; }
         });
+    }
+
+    private static function at(?string $site, object $handler): void
+    {
+        if ($site !== null) {
+            self::set($handler, 'tenantContextStore', new SiteOfItsOwnStore($site));
+        }
     }
 
     private static function set(object $service, string $property, mixed $value): void

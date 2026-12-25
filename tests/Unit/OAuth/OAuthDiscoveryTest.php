@@ -22,6 +22,9 @@ use Semitexa\Core\Http\RoutePathPattern;
 use Semitexa\Core\Http\Response\ResourceResponse;
 use Semitexa\Core\HttpResponse;
 use Semitexa\Core\Request;
+use Semitexa\Core\Tenant\DefaultTenantContext;
+use Semitexa\Core\Tenant\DefaultTenantContextStore;
+use Semitexa\Core\Tenant\Layer\OrganizationValue;
 
 /**
  * OAuth discovery (id-mcp-oauth-for-cloud-connectors, O1/O2): how a claude.ai or ChatGPT
@@ -35,11 +38,7 @@ final class OAuthDiscoveryTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach ([OAuthIssuer::ENABLE, 'APP_URL'] as $key) {
-            $this->saved[$key] = getenv($key);
-        }
-        putenv(OAuthIssuer::ENABLE . '=on');
-        putenv('APP_URL=https://shop.example');
+        $this->state([OAuthIssuer::ENABLE => 'on', 'APP_URL' => 'https://shop.example']);
     }
 
     protected function tearDown(): void
@@ -47,6 +46,7 @@ final class OAuthDiscoveryTest extends TestCase
         foreach ($this->saved as $key => $value) {
             putenv($value === false ? $key : "{$key}={$value}");
         }
+        (new DefaultTenantContextStore())->clear();
     }
 
     #[Test]
@@ -252,28 +252,142 @@ final class OAuthDiscoveryTest extends TestCase
         self::assertSame('https://shop.example', OAuthIssuer::for($honest), 'and a forwarded one changes nothing');
     }
 
-    /** @return iterable<string, array{string, ?string}> */
+    /** @return iterable<string, array{string, string, ?string}> */
     public static function appUrls(): iterable
     {
-        yield 'https origin' => ['https://Shop.Example/', 'https://shop.example'];
-        yield 'https with a port' => ['https://shop.example:8443', 'https://shop.example:8443'];
-        yield 'http on localhost' => ['http://localhost:9502', 'http://localhost:9502'];
-        yield 'http on a .test host' => ['http://shop.test', 'http://shop.test'];
-        yield 'http on the internet' => ['http://shop.example', null];
-        yield 'a path' => ['https://shop.example/app', null];
-        yield 'credentials' => ['https://user:pw@shop.example', null];
-        yield 'a query' => ['https://shop.example/?x=1', null];
-        yield 'not a URL' => ['shop.example', null];
-        yield 'unset' => ['', null];
+        yield 'https origin' => ['https://Shop.Example/', 'shop.example', 'https://shop.example'];
+        yield 'https with a port' => ['https://shop.example:8443', 'shop.example:8443', 'https://shop.example:8443'];
+        yield 'http on localhost' => ['http://localhost:9502', 'localhost:9502', 'http://localhost:9502'];
+        yield 'http on a .test host' => ['http://shop.test', 'shop.test', 'http://shop.test'];
+        yield 'http on the internet' => ['http://shop.example', 'shop.example', null];
+        yield 'a path' => ['https://shop.example/app', 'shop.example', null];
+        yield 'credentials' => ['https://user:pw@shop.example', 'shop.example', null];
+        yield 'a query' => ['https://shop.example/?x=1', 'shop.example', null];
+        yield 'not a URL' => ['shop.example', 'shop.example', null];
+        yield 'unset' => ['', 'shop.example', null];
     }
 
     #[Test]
     #[DataProvider('appUrls')]
-    public function the_issuer_is_app_urls_origin_or_nothing(string $appUrl, ?string $issuer): void
+    public function the_issuer_is_app_urls_origin_or_nothing(string $appUrl, string $host, ?string $issuer): void
     {
-        putenv('APP_URL=' . $appUrl);
+        $this->state(['APP_URL' => $appUrl]);
 
-        self::assertSame($issuer, OAuthIssuer::configured());
+        self::assertSame($issuer, OAuthIssuer::for($this->request($host)));
+    }
+
+    /** An app has one APP_URL and may serve several sites (tk-oauth-issuer-per-tenant). */
+    #[Test]
+    public function a_site_with_an_address_of_its_own_is_the_issuer_there_and_nowhere_else(): void
+    {
+        $this->state(['TENANT_CLOUD_PUBLIC_DOMAIN' => 'Cloud.Example', 'TENANT_MY_MUSEUM_PUBLIC_DOMAINS' => 'museum.example:8443, www.museum.example']);
+
+        $hosts = ['cloud.example', 'museum.example:8443', 'www.museum.example', 'shop.example', 'evil.example'];
+        self::assertSame([
+            'cloud' => ['cloud.example' => 'https://cloud.example'],
+            'my-museum' => ['museum.example:8443' => 'https://museum.example:8443'], // the first it names is the one it goes by
+            'default' => ['shop.example' => 'https://shop.example'],
+        ], $this->issuersOf(['cloud', 'my-museum', 'default'], $hosts));
+    }
+
+    /** One site of an app may be the one APP_URL names; the others are not reached there under its name. */
+    #[Test]
+    public function app_urls_host_speaks_for_a_site_only_when_the_site_names_it_as_its_own(): void
+    {
+        $this->state([
+            'APP_URL' => 'https://museum.example:8443',
+            'TENANT_MUSEUM_DOMAINS' => 'www.museum.example, Museum.Example:8443',
+            'TENANT_GALLERY_DOMAIN' => 'museum.example',
+            'TENANT_CLINIC_DOMAINS' => 'clinic.example,museum.example.clinic.example',
+            'TENANT_CLOUD_DOMAINS' => 'museum.example',
+            'TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example',
+        ]);
+
+        self::assertSame([
+            'museum' => ['museum.example' => 'https://museum.example:8443'],
+            'gallery' => ['museum.example' => 'https://museum.example:8443'],
+            'clinic' => [],
+            'cloud' => ['cloud.example' => 'https://cloud.example'], // its public address is the one it goes by
+            'stranger' => [], // chosen by a header or a path, it names no address
+        ], $this->issuersOf(['museum', 'gallery', 'clinic', 'cloud', 'stranger'], ['museum.example', 'www.museum.example', 'clinic.example', 'cloud.example']));
+    }
+
+    #[Test]
+    public function no_header_chooses_the_address_of_a_site(): void
+    {
+        $this->state(['TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example']);
+        $this->site('cloud');
+
+        foreach (['X-Forwarded-Host', 'Forwarded', 'X-Host', 'Origin', 'Referer'] as $header) {
+            self::assertNull(OAuthIssuer::for($this->request('evil.example', [$header => 'cloud.example'])), $header);
+            self::assertSame('https://cloud.example', OAuthIssuer::for($this->request('cloud.example', [$header => 'evil.example'])), $header);
+        }
+        foreach (['cloud.example.evil.example', 'cloud.example@evil.example', 'evil.example, cloud.example', ''] as $host) {
+            self::assertNull(OAuthIssuer::for($this->request($host)), $host);
+        }
+    }
+
+    /** A name of the site that never leaves the machine is where a developer has it, beside the address it has in public. */
+    #[Test]
+    public function a_developer_tries_it_at_the_local_address_of_the_site(): void
+    {
+        $this->state([
+            'TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example',
+            'TENANT_CLOUD_DOMAIN' => 'cloud.shop.test:9501',
+            'TENANT_MUSEUM_DOMAINS' => 'museum.example,museum.test',
+            'TENANT_GALLERY_DOMAIN' => 'gallery.test',
+            'APP_URL' => 'https://gallery.test',
+        ]);
+
+        self::assertSame([
+            'cloud' => ['cloud.example' => 'https://cloud.example', 'cloud.shop.test:9501' => 'http://cloud.shop.test:9501'],
+            'museum' => ['museum.test' => 'http://museum.test'], // http is no issuer for the name others can reach
+            'gallery' => ['gallery.test' => 'https://gallery.test'], // the whole address the project states, before a bare name
+        ], $this->issuersOf(['cloud', 'museum', 'gallery'], ['cloud.example', 'cloud.shop.test:9501', 'museum.example', 'museum.test', 'gallery.test']));
+    }
+
+    /** @return iterable<string, array{string, list<string>}> */
+    public static function switches(): iterable
+    {
+        yield 'every site' => [' ON ', ['Cloud', 'museum', 'default', 'no']];
+        yield 'those it names' => [' cloud , default', ['Cloud', 'default']];
+        yield 'one' => ['museum', ['museum']];
+        yield 'off' => ['off', []];
+        yield 'no, though a site is called that' => ['no', []];
+        yield 'nothing' => ['', []];
+    }
+
+    /** @param list<string> $has */
+    #[Test]
+    #[DataProvider('switches')]
+    public function the_server_is_on_for_every_site_or_for_those_the_project_names(string $setting, array $has): void
+    {
+        $this->state([OAuthIssuer::ENABLE => $setting, 'TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example', 'TENANT_MUSEUM_PUBLIC_DOMAIN' => 'museum.example', 'TENANT_NO_PUBLIC_DOMAIN' => 'no.example']);
+
+        $issuers = $this->issuersOf(['Cloud', 'museum', 'default', 'no'], ['cloud.example', 'museum.example', 'shop.example', 'no.example']);
+        self::assertSame($has, array_keys(array_filter($issuers)));
+    }
+
+    #[Test]
+    public function what_a_client_reads_of_a_site_names_that_site(): void
+    {
+        $this->state(['TENANT_CLOUD_PUBLIC_DOMAIN' => 'cloud.example']);
+        $this->site('cloud');
+
+        self::assertSame(
+            'Bearer resource_metadata="https://cloud.example/.well-known/oauth-protected-resource/mcp", scope="mcp"',
+            $this->decorated(401, ScopedFixture::class, 'cloud.example')->getHeaders()['WWW-Authenticate'] ?? null,
+        );
+        $server = $this->serverMetadata('cloud.example');
+        self::assertSame(200, $server->getStatusCode());
+        self::assertSame(
+            ['https://cloud.example', 'https://cloud.example/oauth/token'],
+            array_values(array_intersect_key(json_decode($server->getContent(), true, flags: JSON_THROW_ON_ERROR), ['issuer' => 1, 'token_endpoint' => 1])),
+        );
+
+        // The app's other address is not this site's, and says nothing of it.
+        self::assertSame(404, $this->serverMetadata('shop.example')->getStatusCode());
+        self::assertSame(['Content-Type'], array_keys($this->decorated(401, ScopedFixture::class)->getHeaders()));
     }
 
     #[Test]
@@ -335,6 +449,38 @@ final class OAuthDiscoveryTest extends TestCase
         (new \ReflectionProperty($handler, 'request'))->setValue($handler, $this->request($host));
 
         return $handler->handle(new OAuthAuthorizationServerPayload(), new ResourceResponse());
+    }
+
+    /** @param array<string, string> $settings what the project states; put back after the test */
+    private function state(array $settings): void
+    {
+        foreach ($settings as $key => $value) {
+            $this->saved += [$key => getenv($key)];
+            putenv("{$key}={$value}");
+        }
+    }
+
+    private function site(string $tenantId): void
+    {
+        $context = new DefaultTenantContext();
+        $context->setLayers(new OrganizationValue($tenantId));
+        (new DefaultTenantContextStore())->set($context);
+    }
+
+    /**
+     * @param list<string> $sites
+     * @param list<string> $hosts
+     * @return array<string, array<string, string>> by site, the hosts where it is an issuer, and which
+     */
+    private function issuersOf(array $sites, array $hosts): array
+    {
+        $issuers = [];
+        foreach ($sites as $site) {
+            $this->site($site);
+            $issuers[$site] = array_filter(array_combine($hosts, array_map(fn (string $host): ?string => OAuthIssuer::for($this->request($host)), $hosts)));
+        }
+
+        return $issuers;
     }
 
     /** @param array<string, string> $headers */

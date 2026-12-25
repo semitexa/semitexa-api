@@ -46,7 +46,8 @@ final class OAuthTokenHandler implements TypedHandlerInterface
 
     public function handle(OAuthTokenPayload $payload, ResourceResponse $resource): ResourceResponse
     {
-        if (OAuthIssuer::for($this->request) === null) {
+        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
+        if (OAuthIssuer::for($this->request, $tenant) === null) {
             return OAuthMetadataResponse::notFound($resource);
         }
         $decision = $this->limiter->attempt(OAuthTokenPayload::class, self::PER_MINUTE, 60);
@@ -54,7 +55,7 @@ final class OAuthTokenHandler implements TypedHandlerInterface
             throw new RateLimitException($decision->retryAfter, $decision->limit);
         }
         try {
-            $issued = $this->exchange(new \DateTimeImmutable());
+            $issued = $this->exchange($tenant, new \DateTimeImmutable());
         } catch (OAuthTokenRefused $e) {
             return OAuthMetadataResponse::json($resource, ['error' => $e->error, 'error_description' => $e->getMessage()])
                 ->setStatusCode($e->error === 'invalid_client' ? 401 : 400);
@@ -70,13 +71,12 @@ final class OAuthTokenHandler implements TypedHandlerInterface
     }
 
     /** @throws OAuthTokenRefused */
-    private function exchange(\DateTimeImmutable $now): IssuedOAuthTokens
+    private function exchange(string $tenant, \DateTimeImmutable $now): IssuedOAuthTokens
     {
         $grantType = $this->required('grant_type');
         if (!in_array($grantType, ['authorization_code', 'refresh_token'], true)) {
             throw new OAuthTokenRefused('unsupported_grant_type', 'grant_type must be authorization_code or refresh_token.');
         }
-        $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
         $client = $this->clients->findForTenant($this->required('client_id'), $tenant)
             ?? throw new OAuthTokenRefused('invalid_client', 'This application is not registered on this site.');
 
