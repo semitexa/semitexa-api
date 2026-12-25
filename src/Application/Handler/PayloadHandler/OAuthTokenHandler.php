@@ -47,7 +47,8 @@ final class OAuthTokenHandler implements TypedHandlerInterface
     public function handle(OAuthTokenPayload $payload, ResourceResponse $resource): ResourceResponse
     {
         $tenant = TenantContextAccess::tenantIdOrDefault(isset($this->tenantContextStore) ? $this->tenantContextStore->tryGet() : null);
-        if (OAuthIssuer::for($this->request, $tenant) === null) {
+        $issuer = OAuthIssuer::for($this->request, $tenant);
+        if ($issuer === null) {
             return OAuthMetadataResponse::notFound($resource);
         }
         $decision = $this->limiter->attempt(OAuthTokenPayload::class, self::PER_MINUTE, 60);
@@ -55,7 +56,7 @@ final class OAuthTokenHandler implements TypedHandlerInterface
             throw new RateLimitException($decision->retryAfter, $decision->limit);
         }
         try {
-            $issued = $this->exchange($tenant, new \DateTimeImmutable());
+            $issued = $this->exchange($tenant, $issuer, new \DateTimeImmutable());
         } catch (OAuthTokenRefused $e) {
             return OAuthMetadataResponse::json($resource, ['error' => $e->error, 'error_description' => $e->getMessage()])
                 ->setStatusCode($e->error === 'invalid_client' ? 401 : 400);
@@ -71,7 +72,7 @@ final class OAuthTokenHandler implements TypedHandlerInterface
     }
 
     /** @throws OAuthTokenRefused */
-    private function exchange(string $tenant, \DateTimeImmutable $now): IssuedOAuthTokens
+    private function exchange(string $tenant, string $issuer, \DateTimeImmutable $now): IssuedOAuthTokens
     {
         $grantType = $this->required('grant_type');
         if (!in_array($grantType, ['authorization_code', 'refresh_token'], true)) {
@@ -80,9 +81,16 @@ final class OAuthTokenHandler implements TypedHandlerInterface
         $client = $this->clients->findForTenant($this->required('client_id'), $tenant)
             ?? throw new OAuthTokenRefused('invalid_client', 'This application is not registered on this site.');
 
-        return $grantType === 'refresh_token'
-            ? $this->tokens->refresh($this->required('refresh_token'), $client->getId(), $tenant, $this->sent('resource'), $now)
-            : $this->tokens->fromCode($this->required('code'), $client, $this->required('redirect_uri'), $this->required('resource'), $this->required('code_verifier'), $now);
+        if ($grantType === 'refresh_token') {
+            return $this->tokens->refresh($this->required('refresh_token'), $client->getId(), $tenant, $issuer, $this->sent('resource'), $now);
+        }
+        $resource = $this->required('resource');
+        if (!str_starts_with($resource, $issuer . '/')) {
+            // Before the code is spent: what it would give opens nothing at this address.
+            throw new OAuthTokenRefused('invalid_target', 'resource must be at ' . $issuer . '.');
+        }
+
+        return $this->tokens->fromCode($this->required('code'), $client, $this->required('redirect_uri'), $resource, $this->required('code_verifier'), $now);
     }
 
     /** @throws OAuthTokenRefused */

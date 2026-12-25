@@ -234,7 +234,9 @@ final class OAuthTokensTest extends TestCase
         yield 'another client' => [['client_id' => self::OTHER_CLIENT], 'invalid_grant'];
         yield 'an unknown client' => [['client_id' => 'nobody'], 'invalid_client'];
         yield 'another redirect' => [['redirect_uri' => self::CLAUDE . '/x'], 'invalid_grant'];
-        yield 'another resource' => [['resource' => 'https://other.example/mcp'], 'invalid_grant'];
+        yield 'another resource' => [['resource' => 'https://shop.example/api'], 'invalid_grant'];
+        yield 'a resource elsewhere' => [['resource' => 'https://other.example/mcp'], 'invalid_target'];
+        yield 'one at an address that begins as this one' => [['resource' => 'https://shop.example.evil/mcp'], 'invalid_target'];
         yield 'no resource' => [['resource' => null], 'invalid_request'];
         yield 'another grant type' => [['grant_type' => 'password'], 'unsupported_grant_type'];
         yield 'an unknown code' => [['code' => 'nope'], 'invalid_grant'];
@@ -274,6 +276,26 @@ final class OAuthTokensTest extends TestCase
             self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now->modify('+52 minutes')));
             self::assertNull($this->refreshed($issued->refreshToken, $now->modify('+52 minutes')));
         }
+    }
+
+    /** Review, api#59: what they would give opens nothing at the new address, and the site may come back to the old one. */
+    #[Test]
+    public function what_was_granted_at_an_old_address_of_the_site_is_neither_renewed_nor_spent(): void
+    {
+        $waiting = $this->codeForm($this->code());
+        $renewal = ['grant_type' => 'refresh_token', 'refresh_token' => $this->body($this->post($this->codeForm($this->code())))['refresh_token'], 'client_id' => self::CLIENT];
+
+        putenv('APP_URL=https://shop.exam'); // the old address begins with it
+        $refused = [];
+        foreach ([$renewal, [...$renewal, 'resource' => self::RESOURCE], [...$renewal, 'resource' => 'https://shop.exam/mcp'], $waiting] as $form) {
+            $response = $this->post($form, 'shop.exam');
+            $refused[] = [$response->getStatusCode(), $this->body($response)['error'] ?? null];
+        }
+        self::assertSame([[400, 'invalid_grant'], [400, 'invalid_grant'], [400, 'invalid_grant'], [400, 'invalid_target']], $refused);
+        self::assertSame(2, $this->rows('api_oauth_tokens'));
+
+        putenv('APP_URL=https://shop.example');
+        self::assertSame([200, 200], [$this->post($renewal)->getStatusCode(), $this->post($waiting)->getStatusCode()]);
     }
 
     /** Review, api#57: the copy comes after the code's row is cleared away, or after the token's own expiry. */
@@ -347,7 +369,7 @@ final class OAuthTokensTest extends TestCase
     private function refreshed(string $token, \DateTimeImmutable $at, string $client = self::CLIENT, string $tenant = 'default', ?string $resource = null): ?\Semitexa\Api\Application\Service\OAuth\IssuedOAuthTokens
     {
         try {
-            return $this->tokens->refresh($token, $client, $tenant, $resource, $at);
+            return $this->tokens->refresh($token, $client, $tenant, 'https://shop.example', $resource, $at);
         } catch (OAuthTokenRefused) {
             return null;
         }

@@ -90,11 +90,12 @@ final class OAuthTokens
     }
 
     /**
+     * @param string $issuer the site's address: a grant made while it had another opens nothing here
      * @param ?string $resource what the client asks for, when it says: the grant's own, or refused
      *
      * @throws OAuthTokenRefused
      */
-    public function refresh(#[\SensitiveParameter] string $refreshToken, string $clientId, string $tenantId, ?string $resource, \DateTimeImmutable $now): IssuedOAuthTokens
+    public function refresh(#[\SensitiveParameter] string $refreshToken, string $clientId, string $tenantId, string $issuer, ?string $resource, \DateTimeImmutable $now): IssuedOAuthTokens
     {
         $key = self::refreshKey($refreshToken);
         $grant = $key === null ? null : $this->grants->findByRefreshKey(hash('sha256', $key), $tenantId);
@@ -103,6 +104,9 @@ final class OAuthTokens
         if ($key === null || $grant === null || $grant->isRevoked() || !hash_equals($grant->getClientId(), $clientId)
             || ($token !== null && $token->getUsedAt() === null && $token->getExpiresAt() <= $now)) {
             throw new OAuthTokenRefused('invalid_grant', 'The refresh token is not valid.');
+        }
+        if (!str_starts_with($grant->getResource(), $issuer . '/')) {
+            throw new OAuthTokenRefused('invalid_grant', 'The application was connected at another address of this site; it has to be connected again.');
         }
         if ($resource !== null && $resource !== $grant->getResource()) {
             throw new OAuthTokenRefused('invalid_target', 'resource must be ' . $grant->getResource() . '.');

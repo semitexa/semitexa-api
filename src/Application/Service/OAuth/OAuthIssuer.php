@@ -20,9 +20,10 @@ use Semitexa\Core\Tenant\TenantContextAccess;
  * another host gets no issuer at all, so one site's metadata is never served under another's
  * name.
  *
- * A site is at its TENANT_<ID>_PUBLIC_DOMAIN. APP_URL, which an app has once, is the root site's
- * address, and that of a site with no public domain only when its host is among the site's own
- * TENANT_<ID>_DOMAINS: a site reached at another's address by a header or a path has no issuer.
+ * APP_URL, which an app has once, is the root site's address. Any other site, and the root one where
+ * APP_URL gives none, is at its TENANT_<ID>_PUBLIC_DOMAIN; a site without one is at APP_URL only when
+ * that host is among its own TENANT_<ID>_DOMAINS: a site reached at another's address by a header or
+ * a path has no issuer.
  *
  * A protected resource is a route carrying #[RequiresScope]: those are the only routes an
  * account's token reaches (RequiresScopeListener), so they are the only ones an OAuth client
@@ -42,8 +43,8 @@ final class OAuthIssuer
      * The issuer for this request; null when the server is off here, the site states no address,
      * or the request came to another host.
      *
-     * @param string|null $tenantId the site, from a caller that uses the issuer together with it,
-     *                              so that both come from one place; without it, the current site
+     * @param string|null $tenantId the site, as the injected TenantContextStoreInterface names it: a
+     *                              project may bind its own. Without it, the framework's store is asked
      */
     public static function for(Request $request, ?string $tenantId = null): ?string
     {
@@ -73,8 +74,10 @@ final class OAuthIssuer
     {
         $public = self::domainsOf($tenantId, 'PUBLIC_DOMAIN', 'PUBLIC_DOMAINS')[0] ?? null;
         $own = self::domainsOf($tenantId, 'DOMAIN', 'DOMAINS');
-        $address = self::origin($public === null ? (string) Environment::getEnvValue('APP_URL', '') : 'https://' . $public);
-        if ($public === null && $tenantId !== 'default' && !in_array(parse_url((string) $address, PHP_URL_HOST), array_map(self::hostOf(...), $own), true)) {
+        $address = self::origin((string) Environment::getEnvValue('APP_URL', ''));
+        if ($public !== null && ($tenantId !== 'default' || $address === null)) {
+            $address = self::origin((self::staysOnTheMachine((string) self::hostOf($public)) ? 'http://' : 'https://') . $public);
+        } elseif ($tenantId !== 'default' && !in_array(parse_url((string) $address, PHP_URL_HOST), array_map(self::hostOf(...), $own), true)) {
             $address = null; // the app's address, and not one of this site's
         }
 

@@ -18,12 +18,13 @@ use Semitexa\Core\Request;
  */
 final class OAuthChallenge
 {
-    public static function onto(HttpResponse $response, Request $request, ResolvedRouteMetadata $metadata): HttpResponse
+    /** @param string $tenantId the site the request belongs to */
+    public static function onto(HttpResponse $response, Request $request, ResolvedRouteMetadata $metadata, string $tenantId): HttpResponse
     {
         if ($response->statusCode !== 401) {
             return $response;
         }
-        $issuer = OAuthIssuer::for($request);
+        $issuer = OAuthIssuer::for($request, $tenantId);
         if ($issuer === null) {
             return $response;
         }
