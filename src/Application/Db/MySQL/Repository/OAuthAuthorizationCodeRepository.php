@@ -9,6 +9,8 @@ use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
 use Semitexa\Api\Domain\Model\OAuthAuthorizationCode;
 use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Attribute\SatisfiesRepositoryContract;
+use Semitexa\Orm\Adapter\DatabaseAdapterInterface;
+use Semitexa\Orm\Adapter\QueryResult;
 use Semitexa\Orm\OrmManager;
 use Semitexa\Orm\Repository\DomainRepository;
 
@@ -52,7 +54,10 @@ final class OAuthAuthorizationCodeRepository implements OAuthAuthorizationCodeRe
 
     public function removeAllOf(string $accountId): void
     {
-        $this->orm()->getQueryAdapter()->execute('DELETE FROM api_oauth_codes WHERE account_id = :account', ['account' => $accountId]);
+        $this->orm()->getTransactionManager()->runWithRetry(static fn (DatabaseAdapterInterface $db): QueryResult => $db->execute(
+            'DELETE FROM api_oauth_codes WHERE account_id = :account',
+            ['account' => $accountId],
+        ));
     }
 
     public function purgeExpired(\DateTimeImmutable $before): int

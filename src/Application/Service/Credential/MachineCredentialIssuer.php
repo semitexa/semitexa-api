@@ -133,7 +133,7 @@ final class MachineCredentialIssuer
     {
         $revoked = $credential->revoke();
         $this->credentials->update($revoked);
-        $this->notifyRevoked($revoked);
+        $this->reportRevoked($revoked);
 
         return $revoked;
     }
@@ -152,7 +152,7 @@ final class MachineCredentialIssuer
         if ($credential->isRevoked()) {
             // Revoking again reports it again: a report lost after the revoke was saved has a
             // way back, and the account's journal keeps one entry per token (review, api#48).
-            $this->notifyRevoked($credential);
+            $this->reportRevoked($credential);
 
             return $credential;
         }
@@ -165,7 +165,8 @@ final class MachineCredentialIssuer
         $this->notify($credential, new MachineCredentialIssued($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
     }
 
-    private function notifyRevoked(MachineCredential $credential): void
+    /** Only for a token that has ended: by itself, or together with the others of its account. */
+    public function reportRevoked(MachineCredential $credential): void
     {
         $this->notify($credential, new MachineCredentialRevoked($credential->getId(), $credential->getOwnerUserId(), $credential->getTenantId(), $credential->getClientName()));
     }

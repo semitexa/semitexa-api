@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace Semitexa\Api\Tests\Unit\Auth;
 
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\MachineCredentialRepository;
 use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
 use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
+use Semitexa\Api\Domain\Contract\MachineCredentialOwnerStoreInterface;
+use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
 use Semitexa\Core\Auth\Event\UserPasswordReset;
 use Semitexa\Core\Event\EventDispatcherInterface;
@@ -121,6 +124,55 @@ final class PersonalTokenOwnerStoreTest extends TestCase
             static fn (object $e): string => $e instanceof MachineCredentialRevoked ? $e->getCredentialId() : $e::class,
             $events->sent,
         ));
+    }
+
+    #[Test]
+    public function a_reset_password_ends_the_tokens_even_when_they_cannot_be_listed(): void
+    {
+        $tokens = [$this->token('alice', '-2 days'), $this->token('alice', '-1 day')];
+        $bobs = $this->token('bob', '-1 day');
+        $store = $this->ownerStore();
+        $store->method('findOwnedBy')->willThrowException(new \RuntimeException('Deadlock found'));
+        $store->method('revokeAllOwnedBy')->willReturnCallback($this->store->revokeAllOwnedBy(...));
+
+        self::assertSame('Deadlock found', $this->reset($store, $this->createStub(EventDispatcherInterface::class)));
+        self::assertSame([true, true, false], array_map(fn (string $id): ?bool => $this->store->findById($id)?->isRevoked(), [...$tokens, $bobs]));
+    }
+
+    #[Test]
+    public function tokens_that_could_not_be_ended_are_not_reported_as_ended(): void
+    {
+        $this->token('alice', '-1 day');
+        $store = $this->ownerStore();
+        $store->method('findOwnedBy')->willReturnCallback($this->store->findOwnedBy(...));
+        $store->method('revokeAllOwnedBy')->willThrowException(new \RuntimeException('Deadlock found'));
+        $events = $this->createMock(EventDispatcherInterface::class);
+        $events->expects(self::never())->method('dispatch');
+
+        self::assertSame('Deadlock found', $this->reset($store, $events));
+    }
+
+    private function ownerStore(): MachineCredentialRepositoryInterface&MachineCredentialOwnerStoreInterface&Stub
+    {
+        return $this->createStubForIntersectionOfInterfaces([MachineCredentialRepositoryInterface::class, MachineCredentialOwnerStoreInterface::class]);
+    }
+
+    /** Alice's password is reset over $store; what the reset is told of. */
+    private function reset(MachineCredentialRepositoryInterface $store, EventDispatcherInterface $events): ?string
+    {
+        $issuer = new MachineCredentialIssuer();
+        (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $store);
+        (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events);
+        $listener = new RevokeResetAccountTokensListener();
+        (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $store);
+        (new \ReflectionProperty($listener, 'issuer'))->setValue($listener, $issuer);
+        try {
+            $listener->handle(new UserPasswordReset('alice', 'museum'));
+
+            return null;
+        } catch (\RuntimeException $e) {
+            return $e->getMessage();
+        }
     }
 
     private function token(?string $owner, string $created): string

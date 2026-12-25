@@ -161,8 +161,13 @@ final class OAuthTokens
     public function revoke(OAuthGrant $grant, \DateTimeImmutable $now): void
     {
         if ($this->grants->revoke($grant->getId(), $now)) {
-            $this->notify(new MachineCredentialRevoked($grant->getId(), $grant->getAccountId(), $grant->getTenantId(), $grant->getClientName()));
+            $this->ended($grant);
         }
+    }
+
+    private function ended(OAuthGrant $grant): void
+    {
+        $this->notify(new MachineCredentialRevoked($grant->getId(), $grant->getAccountId(), $grant->getTenantId(), $grant->getClientName()));
     }
 
     /**
@@ -171,14 +176,19 @@ final class OAuthTokens
      */
     public function revokeAllOf(string $accountId, \DateTimeImmutable $now, bool $journal = true): void
     {
-        $this->codeRows->removeAllOf($accountId);
+        $standing = [];
         try {
-            foreach ($journal ? $this->grants->findStandingOf($accountId) : [] as $grant) {
-                $this->revoke($grant, $now);
-            }
+            $this->codeRows->removeAllOf($accountId);
         } finally {
-            // Also when nothing is journalled or the list could not be read, and for a grant stored since.
-            $this->grants->revokeAllOf($accountId, $now);
+            try {
+                $standing = $journal ? $this->grants->findStandingOf($accountId) : [];
+            } finally {
+                // Whatever could not be done before: one statement ends them all, and then each is reported.
+                $this->grants->revokeAllOf($accountId, $now);
+                foreach ($standing as $grant) {
+                    $this->ended($grant);
+                }
+            }
         }
     }
 
