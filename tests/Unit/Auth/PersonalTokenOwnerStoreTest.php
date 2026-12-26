@@ -5,17 +5,26 @@ declare(strict_types=1);
 namespace Semitexa\Api\Tests\Unit\Auth;
 
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\MachineCredentialRepository;
+use Semitexa\Api\Application\Service\Credential\AccountTokens;
 use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
+use Semitexa\Api\Application\Service\Credential\RevokeDisabledAccountTokensListener;
 use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
 use Semitexa\Api\Domain\Contract\MachineCredentialOwnerStoreInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
+use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
+use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
 use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
+use Semitexa\Core\Attribute\AsEventListener;
+use Semitexa\Core\Auth\Event\UserDisabled;
 use Semitexa\Core\Auth\Event\UserPasswordReset;
 use Semitexa\Core\Event\EventDispatcherInterface;
+use Semitexa\Core\Event\EventExecution;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Core\Auth\Event\UserDeleted;
 use Semitexa\Orm\Application\Service\Uuid7;
@@ -78,7 +87,9 @@ final class PersonalTokenOwnerStoreTest extends TestCase
     }
 
     #[Test]
-    public function a_reset_password_revokes_the_account_s_tokens_each_reported_and_nobody_else_s(): void
+    #[TestWith([UserPasswordReset::class])]
+    #[TestWith([UserDisabled::class])]
+    public function a_reset_password_and_a_switched_off_account_revoke_its_tokens_each_reported_and_nobody_else_s(string $event): void
     {
         $live = $this->token('alice', '-2 days');
         $gone = $this->token('alice', '-1 day');
@@ -99,18 +110,10 @@ final class PersonalTokenOwnerStoreTest extends TestCase
             }
             public function addPostDispatchHook(callable $hook): void {}
         };
-        $issuer = new MachineCredentialIssuer();
-        (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $this->store);
-        (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events);
-        $listener = new RevokeResetAccountTokensListener();
-        (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $this->store);
-        (new \ReflectionProperty($listener, 'issuer'))->setValue($listener, $issuer);
 
         // Its store is missing here: the failure is told, and the tokens are ended all the same (review, api#57).
-        (new \ReflectionProperty($listener, 'oauth'))->setValue($listener, new OAuthTokens());
-
         try {
-            $listener->handle(new UserPasswordReset('alice', 'museum'));
+            self::tell($event, self::accountTokens($this->store, $events, new OAuthTokens()));
             $told = false;
         } catch (\Error) {
             $told = true;
@@ -127,20 +130,58 @@ final class PersonalTokenOwnerStoreTest extends TestCase
     }
 
     #[Test]
-    public function a_reset_password_ends_the_tokens_even_when_they_cannot_be_listed(): void
+    #[TestWith([UserPasswordReset::class])]
+    #[TestWith([UserDisabled::class])]
+    public function the_tokens_end_even_when_they_cannot_be_listed(string $event): void
     {
         $tokens = [$this->token('alice', '-2 days'), $this->token('alice', '-1 day')];
         $bobs = $this->token('bob', '-1 day');
         $store = $this->ownerStore();
         $store->method('findOwnedBy')->willThrowException(new \RuntimeException('Deadlock found'));
         $store->method('revokeAllOwnedBy')->willReturnCallback($this->store->revokeAllOwnedBy(...));
+        $agents = $this->createMock(OAuthGrantRepositoryInterface::class);
+        $agents->expects(self::once())->method('revokeAllOf')->with('alice');
 
-        self::assertSame('Deadlock found', $this->reset($store, $this->createStub(EventDispatcherInterface::class)));
+        self::assertSame('Deadlock found', $this->toldOf($event, $store, $this->createStub(EventDispatcherInterface::class), $agents));
         self::assertSame([true, true, false], array_map(fn (string $id): ?bool => $this->store->findById($id)?->isRevoked(), [...$tokens, $bobs]));
     }
 
+    /** An operator's own credentials belong to no account. */
     #[Test]
-    public function tokens_that_could_not_be_ended_are_not_reported_as_ended(): void
+    #[TestWith([UserPasswordReset::class])]
+    #[TestWith([UserDisabled::class])]
+    public function no_account_means_nobody_s_tokens(string $event): void
+    {
+        /** @var MachineCredentialRepositoryInterface&MachineCredentialOwnerStoreInterface&MockObject $store */
+        $store = $this->createMockForIntersectionOfInterfaces([MachineCredentialRepositoryInterface::class, MachineCredentialOwnerStoreInterface::class]);
+        $store->expects(self::never())->method(self::anything());
+        $agents = $this->createMock(OAuthGrantRepositoryInterface::class);
+        $agents->expects(self::never())->method(self::anything());
+
+        self::assertNull($this->toldOf($event, $store, $this->createStub(EventDispatcherInterface::class), $agents, ''));
+    }
+
+    /**
+     * At once, not later in a queue: a failure has to reach whoever switches the account off or lets it in.
+     *
+     * @param class-string $event
+     * @param class-string $listener
+     */
+    #[Test]
+    #[TestWith([UserPasswordReset::class, RevokeResetAccountTokensListener::class])]
+    #[TestWith([UserDisabled::class, RevokeDisabledAccountTokensListener::class])]
+    public function its_event_is_heard_while_it_is_told(string $event, string $listener): void
+    {
+        $heard = array_map(static fn (\ReflectionAttribute $a): object => $a->newInstance(), (new \ReflectionClass($listener))->getAttributes(AsEventListener::class));
+
+        self::assertEquals([new AsEventListener(event: $event, execution: EventExecution::Sync)], $heard);
+    }
+
+    /** Whoever switches the account off, or lets it in again, is told: it then stays off. */
+    #[Test]
+    #[TestWith([UserPasswordReset::class])]
+    #[TestWith([UserDisabled::class])]
+    public function tokens_that_could_not_be_ended_are_not_reported_as_ended(string $event): void
     {
         $this->token('alice', '-1 day');
         $store = $this->ownerStore();
@@ -149,7 +190,7 @@ final class PersonalTokenOwnerStoreTest extends TestCase
         $events = $this->createMock(EventDispatcherInterface::class);
         $events->expects(self::never())->method('dispatch');
 
-        self::assertSame('Deadlock found', $this->reset($store, $events));
+        self::assertSame('Deadlock found', $this->toldOf($event, $store, $events));
     }
 
     private function ownerStore(): MachineCredentialRepositoryInterface&MachineCredentialOwnerStoreInterface&Stub
@@ -157,22 +198,41 @@ final class PersonalTokenOwnerStoreTest extends TestCase
         return $this->createStubForIntersectionOfInterfaces([MachineCredentialRepositoryInterface::class, MachineCredentialOwnerStoreInterface::class]);
     }
 
-    /** Alice's password is reset over $store; what the reset is told of. */
-    private function reset(MachineCredentialRepositoryInterface $store, EventDispatcherInterface $events): ?string
+    /** $event of Alice's over $store; what whoever sent it is told of. */
+    private function toldOf(string $event, MachineCredentialRepositoryInterface $store, EventDispatcherInterface $events, ?OAuthGrantRepositoryInterface $agents = null, string $account = 'alice'): ?string
     {
-        $issuer = new MachineCredentialIssuer();
-        (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $store);
-        (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events);
-        $listener = new RevokeResetAccountTokensListener();
-        (new \ReflectionProperty($listener, 'credentials'))->setValue($listener, $store);
-        (new \ReflectionProperty($listener, 'issuer'))->setValue($listener, $issuer);
+        $oauth = new OAuthTokens();
+        (new \ReflectionProperty($oauth, 'codeRows'))->setValue($oauth, $this->createStub(OAuthAuthorizationCodeRepositoryInterface::class));
+        (new \ReflectionProperty($oauth, 'grants'))->setValue($oauth, $agents ?? $this->createStub(OAuthGrantRepositoryInterface::class));
         try {
-            $listener->handle(new UserPasswordReset('alice', 'museum'));
+            self::tell($event, self::accountTokens($store, $events, $oauth), $account);
 
             return null;
         } catch (\RuntimeException $e) {
             return $e->getMessage();
         }
+    }
+
+    private static function accountTokens(MachineCredentialRepositoryInterface $store, EventDispatcherInterface $events, OAuthTokens $oauth): AccountTokens
+    {
+        $issuer = new MachineCredentialIssuer();
+        (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $store);
+        (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events);
+        $tokens = new AccountTokens();
+        foreach (['credentials' => $store, 'issuer' => $issuer, 'oauth' => $oauth] as $part => $value) {
+            (new \ReflectionProperty($tokens, $part))->setValue($tokens, $value);
+        }
+
+        return $tokens;
+    }
+
+    private static function tell(string $event, AccountTokens $tokens, string $account = 'alice'): void
+    {
+        $listener = $event === UserDisabled::class ? new RevokeDisabledAccountTokensListener() : new RevokeResetAccountTokensListener();
+        (new \ReflectionProperty($listener, 'tokens'))->setValue($listener, $tokens);
+        $listener instanceof RevokeDisabledAccountTokensListener
+            ? $listener->handle(new UserDisabled($account, 'museum'))
+            : $listener->handle(new UserPasswordReset($account, 'museum'));
     }
 
     private function token(?string $owner, string $created): string

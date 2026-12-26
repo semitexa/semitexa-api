@@ -14,7 +14,10 @@ use Semitexa\Api\Application\Handler\PayloadHandler\OAuthRevokeHandler;
 use Semitexa\Api\Application\Handler\PayloadHandler\OAuthTokenHandler;
 use Semitexa\Api\Application\Payload\Request\OAuthRevokePayload;
 use Semitexa\Api\Application\Payload\Request\OAuthTokenPayload;
+use Semitexa\Api\Application\Service\Credential\AccountTokens;
+use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Application\Service\Credential\RevokeDeletedAccountTokensListener;
+use Semitexa\Api\Application\Service\Credential\RevokeDisabledAccountTokensListener;
 use Semitexa\Api\Application\Service\Credential\RevokeResetAccountTokensListener;
 use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizationCodes;
 use Semitexa\Api\Application\Service\OAuth\OAuthAuthorizeRequest;
@@ -33,6 +36,7 @@ use Semitexa\Core\Auth\AuthResult;
 use Semitexa\Core\Auth\Event\MachineCredentialIssued;
 use Semitexa\Core\Auth\Event\MachineCredentialRevoked;
 use Semitexa\Core\Auth\Event\UserDeleted;
+use Semitexa\Core\Auth\Event\UserDisabled;
 use Semitexa\Core\Auth\Event\UserPasswordReset;
 use Semitexa\Core\Event\EventDispatcherInterface;
 use Semitexa\Core\Http\Response\ResourceResponse;
@@ -394,15 +398,25 @@ final class OAuthTokensTest extends TestCase
     }
 
     #[Test]
-    public function a_reset_password_and_a_deleted_account_end_the_grants(): void
+    public function a_reset_password_a_switched_off_account_and_a_deleted_one_end_the_grants(): void
     {
-        foreach ([[new RevokeResetAccountTokensListener(), new UserPasswordReset('alice'), 1], [new RevokeDeletedAccountTokensListener(), new UserDeleted('alice'), 0]] as [$listener, $event, $journaled]) {
+        $accountTokens = new AccountTokens();
+        foreach (['credentials' => $this->createStub(MachineCredentialRepositoryInterface::class), 'issuer' => new MachineCredentialIssuer(), 'oauth' => $this->tokens] as $part => $value) {
+            self::set($accountTokens, $part, $value);
+        }
+        $reset = new RevokeResetAccountTokensListener();
+        self::set($reset, 'tokens', $accountTokens);
+        $disabled = new RevokeDisabledAccountTokensListener();
+        self::set($disabled, 'tokens', $accountTokens);
+        $deleted = new RevokeDeletedAccountTokensListener();
+        self::set($deleted, 'credentials', $this->createStub(MachineCredentialRepositoryInterface::class));
+        self::set($deleted, 'oauth', $this->tokens);
+
+        foreach ([[$reset, new UserPasswordReset('alice'), 1], [$disabled, new UserDisabled('alice'), 1], [$deleted, new UserDeleted('alice'), 0]] as [$listener, $event, $journaled]) {
             $now = new \DateTimeImmutable();
             $issued = $this->tokens->fromCode($this->code(), $this->client(), self::CLAUDE, self::RESOURCE, self::VERIFIER, $now);
             $this->journal->exchangeArray([]);
             $pending = $this->code();
-            self::set($listener, 'credentials', $this->createStub(MachineCredentialRepositoryInterface::class));
-            self::set($listener, 'oauth', $this->tokens);
             $listener->handle($event);
 
             self::assertNull($this->tokens->accessTo($issued->accessToken, 'default', self::RESOURCE, $now), $event::class);
