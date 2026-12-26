@@ -8,8 +8,9 @@ use Semitexa\Api\Domain\Model\MachineCredential;
 
 /**
  * An account's personal access tokens: the list its owner manages, and the revoke of all of
- * them when the account is deleted. Its own interface, so the repositories and fakes that
- * implement MachineCredentialRepositoryInterface keep working.
+ * them when the account is deleted or switched off, or its password is reset. Its own interface,
+ * so the repositories and fakes that implement MachineCredentialRepositoryInterface keep working;
+ * a store without it is taken for one that holds no personal tokens, and is asked to end none.
  */
 interface MachineCredentialOwnerStoreInterface
 {
