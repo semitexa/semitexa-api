@@ -6,6 +6,7 @@ namespace Semitexa\Api\Auth;
 
 use Semitexa\Api\Application\Service\OAuth\OAuthIssuer;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
+use Semitexa\Api\Domain\Contract\AccountAccessInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Auth\Attribute\AsAuthHandler;
 use Semitexa\Auth\Domain\Contract\AuthHandlerInterface;
@@ -30,9 +31,12 @@ final class OAuthAccessTokenHandler implements AuthHandlerInterface
     #[InjectAsReadonly]
     protected TenantContextStoreInterface $tenantContextStore;
 
-    /** Optional, as MachineAuthHandler's: without it no token of an account authenticates. */
+    /** Both optional, as MachineAuthHandler's: with neither no token of an account authenticates. */
     #[InjectAsReadonly(optional: true)]
     protected UserProviderInterface $users;
+
+    #[InjectAsReadonly(optional: true)]
+    protected AccountAccessInterface $accounts;
 
     public function handle(object $payload): ?AuthResult
     {
@@ -49,7 +53,7 @@ final class OAuthAccessTokenHandler implements AuthHandlerInterface
         if ($grant === null) {
             return AuthResult::failed('The access token is not valid here.');
         }
-        $reason = TokenAccount::whyItCannotAct($this->users ?? null, $grant->getAccountId(), $grant->getTenantId());
+        $reason = TokenAccount::whyItCannotAct($this->accounts ?? null, $this->users ?? null, $grant->getAccountId(), $grant->getTenantId());
         if ($reason !== null) {
             return AuthResult::failed($reason);
         }
