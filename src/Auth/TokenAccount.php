@@ -4,21 +4,27 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Auth;
 
+use Semitexa\Api\Domain\Contract\AccountAccessInterface;
 use Semitexa\Auth\Domain\Contract\UserProviderInterface;
 
 /** The account a token acts as, asked at every use: the token can do what the account can now. */
 final class TokenAccount
 {
     /**
-     * Why the account cannot act now; null when it can. Fails closed: no user provider, no
-     * account, no site bound, or an account that does not say which site it belongs to.
+     * Why the account cannot act now; null when it can. The package that keeps the account decides, and $users only of
+     * one that is none of its accounts. Fails closed: nobody to ask, no account, no site bound, or an account that does
+     * not say which site it belongs to.
      */
-    public static function whyItCannotAct(?UserProviderInterface $users, string $accountId, ?string $boundTo): ?string
+    public static function whyItCannotAct(?AccountAccessInterface $kept, ?UserProviderInterface $users, string $accountId, ?string $boundTo): ?string
     {
-        if ($boundTo === null || $users === null) {
+        if ($boundTo === null || ($kept === null && $users === null)) {
             return 'Personal access token cannot be checked against its account.';
         }
-        $account = $users->findById($accountId);
+        $may = $kept?->mayAct($accountId, $boundTo);
+        if ($may !== null) {
+            return $may ? null : 'The account of this personal access token cannot act here.';
+        }
+        $account = $users?->findById($accountId);
         if ($account === null) {
             return 'The account of this personal access token is no longer active.';
         }

@@ -26,6 +26,7 @@ use Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Auth\OAuthAccessTokenHandler;
+use Semitexa\Api\Domain\Contract\AccountAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
 use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
@@ -204,6 +205,8 @@ final class OAuthTokensTest extends TestCase
         self::assertNull($this->use($body['refresh_token']), 'a refresh token opens nothing');
         self::assertFalse($this->use($access, account: null)?->success, 'the account was disabled');
         self::assertFalse($this->use($access, account: new OAuthMember('alice', 'other-site'))?->success, 'an account of another site');
+        self::assertTrue($this->use($access, account: null, kept: true)?->success, 'its keeper knows the account, the provider of the application does not');
+        self::assertFalse($this->use($access, kept: false)?->success, 'its keeper says it is switched off, whatever that provider says');
         putenv(OAuthIssuer::ENABLE . '=off');
         self::assertFalse($this->use($access)?->success, 'the server was switched off');
         self::assertSame(404, $this->post([])->getStatusCode());
@@ -548,12 +551,13 @@ final class OAuthTokensTest extends TestCase
         return $body;
     }
 
-    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default'), ?string $site = null): ?AuthResult
+    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default'), ?string $site = null, ?bool $kept = null): ?AuthResult
     {
         $handler = new OAuthAccessTokenHandler();
         self::at($site, $handler);
         self::set($handler, 'tokens', $this->tokens);
         self::set($handler, 'users', new OAuthMembers($account));
+        self::set($handler, 'accounts', new OAuthKeptAccount('alice', 'default', $kept));
 
         return $handler->handle(new class (new Request('POST', $path, ['Host' => $host, 'Authorization' => 'Bearer ' . $token], [], [], [], [])) {
             public function __construct(private readonly Request $request) {}
@@ -581,6 +585,12 @@ final readonly class OAuthMember implements AuthenticatableInterface
     public function getAuthIdentifier(): string { return $this->id; }
     public function getAuthIdentifierName(): string { return 'id'; }
     public function getTenantId(): string { return $this->tenantId; }
+}
+
+final readonly class OAuthKeptAccount implements AccountAccessInterface
+{
+    public function __construct(private string $id, private string $site, private ?bool $may) {}
+    public function mayAct(string $accountId, string $tenantId): ?bool { return [$accountId, $tenantId] === [$this->id, $this->site] ? $this->may : null; }
 }
 
 final readonly class OAuthMembers implements UserProviderInterface

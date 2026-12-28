@@ -10,6 +10,7 @@ use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Auth\MachineAuthHandler;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Auth\MachinePrincipal;
+use Semitexa\Api\Domain\Contract\AccountAccessInterface;
 use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
@@ -93,6 +94,31 @@ final class PersonalAccessTokenTest extends TestCase
         self::assertFalse($this->authenticate($store, $token, 'museum', null)?->success);
         // Bound to its site like any credential.
         self::assertFalse($this->authenticate($store, $token, 'library', ['alice' => new PatAccount('alice', 'museum')])?->success);
+    }
+
+    /** An application with a customer sign-in of its own binds its own provider, and that one knows none of the console's accounts. */
+    #[Test]
+    public function whoever_keeps_the_account_decides_before_the_applications_own_provider(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $token = $issuer->issueForAccount('alice', 'museum', 'claude desktop')->token;
+        $said = $asked = [];
+        foreach ([
+            'kept, and the provider knows nobody' => [true, []],
+            'kept, and there is no provider' => [true, null],
+            'kept and switched off, whatever the provider says' => [false, ['alice' => new PatAccount('alice', 'museum')]],
+            'not kept, the provider knows it' => [null, ['alice' => new PatAccount('alice', 'museum')]],
+            'not kept, the provider has it on another site' => [null, ['alice' => new PatAccount('alice', 'library')]],
+            'not kept, and the provider knows nobody' => [null, []],
+            'not kept, and there is no provider' => [null, null],
+        ] as $case => [$may, $accounts]) {
+            $kept = new PatKeptAccounts($may);
+            $said[$case] = $this->authenticate($store, $token, 'museum', $accounts, kept: $kept)?->success;
+            $asked[] = $kept->asked;
+        }
+
+        self::assertSame([true, true, false, true, false, false, false], array_values($said));
+        self::assertSame(array_fill(0, 7, [['alice', 'museum']]), $asked, 'about this account at the site the token is for, once');
     }
 
     #[Test]
@@ -296,13 +322,16 @@ final class PersonalAccessTokenTest extends TestCase
     }
 
     /** @param array<string, AuthenticatableInterface>|null $accounts null = no user provider */
-    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null): ?AuthResult
+    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null, ?PatKeptAccounts $kept = null): ?AuthResult
     {
         $handler = new MachineAuthHandler();
         (new \ReflectionProperty($handler, 'credentials'))->setValue($handler, $store);
         (new \ReflectionProperty($handler, 'tenantContextStore'))->setValue($handler, new PatTenantStore(new PatTenantContext($tenant)));
         if ($accounts !== null) {
             (new \ReflectionProperty($handler, 'users'))->setValue($handler, new PatUsers($accounts));
+        }
+        if ($kept !== null) {
+            (new \ReflectionProperty($handler, 'accounts'))->setValue($handler, $kept);
         }
         if ($acts !== null) {
             (new \ReflectionProperty($handler, 'acts'))->setValue($handler, $acts);
@@ -363,6 +392,21 @@ final class PatActs implements ActAccessInterface
         $this->done[] = [$actId, $action];
 
         return true;
+    }
+}
+
+final class PatKeptAccounts implements AccountAccessInterface
+{
+    /** @var list<array{string, string}> */
+    public array $asked = [];
+
+    public function __construct(private ?bool $may) {}
+
+    public function mayAct(string $accountId, string $tenantId): ?bool
+    {
+        $this->asked[] = [$accountId, $tenantId];
+
+        return $this->may;
     }
 }
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Auth;
 
+use Semitexa\Api\Domain\Contract\AccountAccessInterface;
 use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
@@ -58,6 +59,10 @@ final class MachineAuthHandler implements AuthHandlerInterface
      */
     #[InjectAsReadonly(optional: true)]
     protected UserProviderInterface $users;
+
+    /** Optional: the accounts tokens are made for, where the application's own provider knows only others. */
+    #[InjectAsReadonly(optional: true)]
+    protected AccountAccessInterface $accounts;
 
     /** Optional: without it a token issued for an act (an owner acting as a user) never authenticates. */
     #[InjectAsReadonly(optional: true)]
@@ -123,7 +128,7 @@ final class MachineAuthHandler implements AuthHandlerInterface
         // A personal access token is its account, no more: a disabled or deleted account,
         // one the provider cannot find, or one of another site, ends what it can do at once.
         $owner = $credential->getOwnerUserId();
-        if ($owner !== null && ($reason = TokenAccount::whyItCannotAct($this->users ?? null, $owner, $boundTo)) !== null) {
+        if ($owner !== null && ($reason = TokenAccount::whyItCannotAct($this->accounts ?? null, $this->users ?? null, $owner, $boundTo)) !== null) {
             return AuthResult::failed($reason);
         }
 
