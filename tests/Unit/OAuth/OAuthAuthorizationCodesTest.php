@@ -101,6 +101,9 @@ final class OAuthAuthorizationCodesTest extends TestCase
 
         self::assertSame('http://127.0.0.1:53211/callback', $request->redirectUri, 'the code goes back to the port it asked for');
         self::assertSame('127.0.0.1:53211', $request->redirectHost());
+        foreach (['', ':1', ':65535'] as $port) {
+            self::assertSame("http://127.0.0.1{$port}/callback", $this->validate(['redirect_uri' => "http://127.0.0.1{$port}/callback"])->redirectUri);
+        }
     }
 
     /** @return iterable<string, array{array<string, mixed>, string}> */
@@ -114,6 +117,9 @@ final class OAuthAuthorizationCodesTest extends TestCase
         yield 'a registered redirect with more on it' => [['redirect_uri' => self::CLAUDE . '?x=1'], 'The address this application asked to be sent back to is not one it registered.'];
         yield 'https on another port' => [['redirect_uri' => 'https://claude.ai:8443/api/mcp/auth_callback'], 'The address this application asked to be sent back to is not one it registered.'];
         yield 'a loopback on another path' => [['redirect_uri' => 'http://127.0.0.1:53211/other'], 'The address this application asked to be sent back to is not one it registered.'];
+        foreach (['1;x', '1\\', '+1', "1\u{a0}", '0', '01', '65536', '1:2', ' 1'] as $port) {
+            yield 'a loopback with no port in ' . json_encode($port) => [['redirect_uri' => "http://127.0.0.1:{$port}/callback"], 'The address this application asked to be sent back to is not one it registered.'];
+        }
         yield 'another loopback host' => [['redirect_uri' => 'http://localhost:53211/callback'], 'The address this application asked to be sent back to is not one it registered.'];
     }
 

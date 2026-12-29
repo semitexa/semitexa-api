@@ -97,6 +97,9 @@ final readonly class OAuthClientMetadata
         if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['host'] === '' || isset($parts['user']) || isset($parts['pass'])) {
             throw OAuthRegistrationError::redirect('A redirect URI is an absolute URL with a host and no credentials: ' . $uri);
         }
+        if (!self::hasPlainPort($uri)) {
+            throw OAuthRegistrationError::redirect('The port of a redirect URI is a number from 1 to 65535: ' . $uri);
+        }
         $scheme = strtolower($parts['scheme']);
         $host = strtolower($parts['host']);
         if (!self::isHost($host)) {
@@ -107,6 +110,12 @@ final readonly class OAuthClientMetadata
         }
 
         throw OAuthRegistrationError::redirect('A redirect URI is https, or http on a loopback address: ' . $uri);
+    }
+
+    /** Whether what stands after the host is a port, or there is none: parse_url() reads `1;x`, `+1` and `01` as 1. It refuses one past 65535. */
+    public static function hasPlainPort(string $uri): bool
+    {
+        return preg_match('~^[a-z][a-z0-9+.-]*://(?:\[[^]/?#]*]|[^][:/?#]*)(?::(?:[1-9][0-9]{0,4})?)?(?=[/?#]|$)~iD', $uri) === 1;
     }
 
     /**
