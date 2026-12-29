@@ -6,6 +6,7 @@ namespace Semitexa\Api\Tests\Unit\OAuth;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Test;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthAuthorizationCodeRepository;
 use Semitexa\Api\Application\Db\MySQL\Repository\OAuthClientRepository;
@@ -121,6 +122,17 @@ final class OAuthAuthorizationCodesTest extends TestCase
             yield 'a loopback with no port in ' . json_encode($port) => [['redirect_uri' => "http://127.0.0.1:{$port}/callback"], 'The address this application asked to be sent back to is not one it registered.'];
         }
         yield 'another loopback host' => [['redirect_uri' => 'http://localhost:53211/callback'], 'The address this application asked to be sent back to is not one it registered.'];
+    }
+
+    /** Registered before the port was looked at: asked for word for word, it is refused as well. */
+    #[Test]
+    #[TestWith(['http://localhost:1;x/cb', false])]
+    #[TestWith(['https://claude.ai:+443/cb', false])]
+    #[TestWith(['http://localhost:1/cb', true])]
+    #[TestWith(['https://claude.ai/cb', true])]
+    public function an_address_kept_from_before_needs_a_port_too(string $uri, bool $may): void
+    {
+        self::assertSame($may, OAuthAuthorizeRequestValidator::registered($uri, [$uri]));
     }
 
     /** @param array<string, mixed> $change */

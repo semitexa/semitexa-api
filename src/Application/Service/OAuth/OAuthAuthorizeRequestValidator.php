@@ -93,6 +93,10 @@ final class OAuthAuthorizeRequestValidator
     /** @param list<string> $registered */
     public static function registered(string $redirectUri, array $registered): bool
     {
+        // First: one kept from before may have no port there itself (review, api#65).
+        if (!OAuthClientMetadata::hasPlainPort($redirectUri)) {
+            return false;
+        }
         if (in_array($redirectUri, $registered, true)) {
             return true;
         }
