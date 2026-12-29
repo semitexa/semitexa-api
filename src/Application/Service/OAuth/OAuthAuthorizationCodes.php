@@ -71,7 +71,7 @@ final class OAuthAuthorizationCodes
      *
      * @throws OAuthCodeRefused
      */
-    public function redeem(string $code, string $clientId, string $redirectUri, string $resource, string $codeVerifier, string $tenantId, \DateTimeImmutable $now): OAuthAuthorizationCode
+    public function redeem(#[\SensitiveParameter] string $code, string $clientId, string $redirectUri, string $resource, #[\SensitiveParameter] string $codeVerifier, string $tenantId, \DateTimeImmutable $now): OAuthAuthorizationCode
     {
         $hash = hash('sha256', $code);
         $claimed = $this->codes->claim($hash, $tenantId, $now);
@@ -100,7 +100,7 @@ final class OAuthAuthorizationCodes
     }
 
     /** RFC 7636 §4.1 and §4.6: 43 to 128 unreserved characters whose S256 is the challenge. */
-    public static function verifies(string $verifier, string $challenge): bool
+    public static function verifies(#[\SensitiveParameter] string $verifier, string $challenge): bool
     {
         return preg_match('/\A[A-Za-z0-9\-._~]{43,128}\z/', $verifier) === 1
             && hash_equals($challenge, self::base64url(hash('sha256', $verifier, true)));

@@ -249,7 +249,7 @@ final readonly class MachineCredential
      * Verify a raw secret against the stored hash.
      * Uses constant-time comparison to prevent timing attacks.
      */
-    public function verifySecret(string $rawSecret): bool
+    public function verifySecret(#[\SensitiveParameter] string $rawSecret): bool
     {
         // A personal token's hash carries the mark, and only a personal token's does: an owner
         // written onto a service row, or a marked hash without an owner, verifies nothing.

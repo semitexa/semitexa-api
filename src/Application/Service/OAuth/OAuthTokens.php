@@ -192,7 +192,7 @@ final class OAuthTokens
         }
     }
 
-    private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName): OAuthGrant
+    private static function grant(OAuthAuthorizationCode $code, #[\SensitiveParameter] string $refreshKey, string $clientName): OAuthGrant
     {
         return new OAuthGrant(
             id: Uuid7::generate(),
@@ -209,7 +209,7 @@ final class OAuthTokens
         );
     }
 
-    private function issue(OAuthGrant $grant, string $refreshKey, \DateTimeImmutable $now): IssuedOAuthTokens
+    private function issue(OAuthGrant $grant, #[\SensitiveParameter] string $refreshKey, \DateTimeImmutable $now): IssuedOAuthTokens
     {
         return new IssuedOAuthTokens(
             $this->token($grant, OAuthToken::ACCESS, self::ACCESS_PREFIX, self::ACCESS_SECONDS, $now),
@@ -218,7 +218,7 @@ final class OAuthTokens
         );
     }
 
-    private function token(OAuthGrant $grant, string $kind, string $prefix, int $seconds, \DateTimeImmutable $now): string
+    private function token(OAuthGrant $grant, string $kind, #[\SensitiveParameter] string $prefix, int $seconds, \DateTimeImmutable $now): string
     {
         $token = $prefix . self::random();
         // Counted on the timestamp, as a code's life is: wall time crosses clock changes.
@@ -229,7 +229,7 @@ final class OAuthTokens
     }
 
     /** The grant's key a refresh token starts with; null for anything else. */
-    private static function refreshKey(string $refreshToken): ?string
+    private static function refreshKey(#[\SensitiveParameter] string $refreshToken): ?string
     {
         return preg_match('/\A' . self::REFRESH_PREFIX . '([\w-]{43})\.[\w-]{43}\z/', $refreshToken, $m) === 1 ? $m[1] : null;
     }

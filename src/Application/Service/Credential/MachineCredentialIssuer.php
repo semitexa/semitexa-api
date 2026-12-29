@@ -192,7 +192,7 @@ final class MachineCredentialIssuer
         return rtrim(strtr(base64_encode(random_bytes(32)), '+/', '-_'), '=');
     }
 
-    private static function hash(string $secret): string
+    private static function hash(#[\SensitiveParameter] string $secret): string
     {
         return password_hash($secret, \defined('PASSWORD_ARGON2ID') ? PASSWORD_ARGON2ID : PASSWORD_DEFAULT);
     }
