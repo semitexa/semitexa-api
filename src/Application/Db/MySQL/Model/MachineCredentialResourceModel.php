@@ -41,7 +41,7 @@ final readonly class MachineCredentialResourceModel
         #[Column(name: 'tenant_id', type: MySqlType::Varchar, length: 64, nullable: true)]
         public ?string $tenantId,
 
-        #[Column(name: 'created_at', type: MySqlType::Datetime)]
+        #[Column(name: 'created_at', type: MySqlType::Datetime, nullable: true)]
         public \DateTimeImmutable $createdAt,
 
         #[Column(name: 'last_used_at', type: MySqlType::Datetime, nullable: true)]
