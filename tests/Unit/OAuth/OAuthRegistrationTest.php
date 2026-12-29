@@ -360,6 +360,9 @@ final class OAuthRegistrationTest extends TestCase
         yield 'grant not a string' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['authorization_code', []]], 'invalid_client_metadata'];
         yield 'refresh alone' => [['redirect_uris' => [self::CLAUDE], 'grant_types' => ['refresh_token']], 'invalid_client_metadata'];
         yield 'bracketed text' => [['redirect_uris' => ['https://[not-an-ip]/cb']], 'invalid_redirect_uri'];
+        yield 'no port' => [['redirect_uris' => ['http://localhost:1;x/cb']], 'invalid_redirect_uri'];
+        yield 'no port, over TLS' => [['redirect_uris' => ['https://claude.ai:+443/cb']], 'invalid_redirect_uri'];
+        yield 'a port past the last' => [['redirect_uris' => ['https://claude.ai:65536/cb']], 'invalid_redirect_uri'];
         yield 'bad host' => [['redirect_uris' => ['https://claude..ai/cb']], 'invalid_redirect_uri'];
         yield 'name not a string' => [['redirect_uris' => [self::CLAUDE], 'client_name' => ['x']], 'invalid_client_metadata'];
     }
@@ -380,9 +383,9 @@ final class OAuthRegistrationTest extends TestCase
     #[Test]
     public function a_native_client_registers_a_loopback_redirect(): void
     {
-        $metadata = OAuthClientMetadata::from(['redirect_uris' => ['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]/cb', 'https://[2001:db8::1]/cb']], 'shop.example');
+        $metadata = OAuthClientMetadata::from(['redirect_uris' => ['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]:8443', 'https://[2001:db8::1]:8443']], 'shop.example');
 
-        self::assertSame(['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]/cb'], $metadata->redirectUris, 'a repeat is kept once');
+        self::assertSame(['http://127.0.0.1:33418/cb', 'http://[::1]/cb', 'http://localhost:8080/cb', 'https://[2001:db8::1]:8443'], $metadata->redirectUris, 'a repeat is kept once');
         self::assertNull($metadata->clientName);
     }
 

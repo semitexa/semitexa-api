@@ -93,6 +93,10 @@ final class OAuthAuthorizeRequestValidator
     /** @param list<string> $registered */
     public static function registered(string $redirectUri, array $registered): bool
     {
+        // First: one kept from before may have no port there itself (review, api#65).
+        if (!OAuthClientMetadata::hasPlainPort($redirectUri)) {
+            return false;
+        }
         if (in_array($redirectUri, $registered, true)) {
             return true;
         }
@@ -119,7 +123,7 @@ final class OAuthAuthorizeRequestValidator
             return null;
         }
         $parts = parse_url($uri);
-        if (!is_array($parts) || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment'])) {
+        if (!is_array($parts) || isset($parts['user']) || isset($parts['pass']) || isset($parts['fragment']) || !OAuthClientMetadata::hasPlainPort($uri)) {
             return null;
         }
         // Scheme and host in any case, as registration took them; the path as it is (review, api#55).
