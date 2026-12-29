@@ -133,11 +133,8 @@ final class MachineAuthHandler implements AuthHandlerInterface
         // A personal access token is its account, no more: a disabled or deleted account,
         // one the provider cannot find, or one of another site, ends what it can do at once.
         $owner = $credential->getOwnerUserId();
-        if ($owner !== null && ($reason = TokenAccount::whyItCannotAct($this->accounts ?? null, $this->users ?? null, $owner, $boundTo, $credential->getCreatedAt())) !== null) {
-            if (isset($this->issuer) && $boundTo !== null && TokenAccount::isOver($this->accounts ?? null, $owner, $boundTo, $credential->getCreatedAt())) {
-                $this->issuer->revoke($credential);
-            }
-
+        $end = fn (): ?MachineCredential => isset($this->issuer) ? $this->issuer->revoke($credential) : null;
+        if ($owner !== null && ($reason = TokenAccount::refusal($this->accounts ?? null, $this->users ?? null, $owner, $boundTo, $credential->getCreatedAt(), $end, $credential->getId())) !== null) {
             return AuthResult::failed($reason);
         }
 
