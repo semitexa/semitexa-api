@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Semitexa\Api\Auth;
 
+use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Domain\Contract\AccountAccessInterface;
 use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
@@ -72,6 +73,10 @@ final class MachineAuthHandler implements AuthHandlerInterface
     #[InjectAsReadonly(optional: true)]
     protected EventDispatcherInterface $events;
 
+    /** Optional: without it a token its account has ended is refused, and stays on its list. */
+    #[InjectAsReadonly(optional: true)]
+    protected MachineCredentialIssuer $issuer;
+
     #[WorkerState('A throwaway hash of a random secret; the same for every request by design.')]
     private static ?string $dummyHash = null;
 
@@ -128,7 +133,8 @@ final class MachineAuthHandler implements AuthHandlerInterface
         // A personal access token is its account, no more: a disabled or deleted account,
         // one the provider cannot find, or one of another site, ends what it can do at once.
         $owner = $credential->getOwnerUserId();
-        if ($owner !== null && ($reason = TokenAccount::whyItCannotAct($this->accounts ?? null, $this->users ?? null, $owner, $boundTo)) !== null) {
+        $end = fn (): ?MachineCredential => isset($this->issuer) ? $this->issuer->revoke($credential) : null;
+        if ($owner !== null && ($reason = TokenAccount::refusal($this->accounts ?? null, $this->users ?? null, $owner, $boundTo, $credential->getCreatedAt(), $end, $credential->getId())) !== null) {
             return AuthResult::failed($reason);
         }
 

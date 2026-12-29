@@ -8,15 +8,18 @@ use PHPUnit\Framework\Attributes\Test;
 use PHPUnit\Framework\TestCase;
 use Semitexa\Api\Application\Service\Credential\MachineCredentialIssuer;
 use Semitexa\Api\Auth\MachineAuthHandler;
+use Semitexa\Api\Auth\TokenAccount;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Domain\Contract\AccountAccessInterface;
+use Semitexa\Api\Domain\Contract\TokenAccountAccessInterface;
 use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Api\Pipeline\RequiresScopeListener;
 use Semitexa\Auth\Domain\Contract\UserProviderInterface;
+use Semitexa\Core\Attribute\InjectAsReadonly;
 use Semitexa\Core\Auth\AuthenticatableInterface;
 use Semitexa\Core\Auth\AuthResult;
 use Semitexa\Core\Auth\Event\MachineCredentialFirstUsed;
@@ -119,6 +122,76 @@ final class PersonalAccessTokenTest extends TestCase
 
         self::assertSame([true, true, false, true, false, false, false], array_values($said));
         self::assertSame(array_fill(0, 7, [['alice', 'museum']]), $asked, 'about this account at the site the token is for, once');
+    }
+
+    /** A reset that nobody could be told of has revoked nothing; whoever keeps the account still knows when it was. */
+    #[Test]
+    public function a_token_from_before_its_account_ended_them_all_acts_no_more(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $issued = $issuer->issueForAccount('alice', 'museum', 'claude desktop');
+        $madeAt = $store->findById(strstr($issued->token, ':', true) ?: '')?->getCreatedAt();
+        self::assertNotNull($madeAt);
+        $keptSince = static fn (\DateTimeImmutable $from): TokenAccountAccessInterface => new class ($from) implements TokenAccountAccessInterface {
+            public function __construct(private readonly \DateTimeImmutable $from) {}
+            public function mayAct(string $accountId, string $tenantId): bool { return [$accountId, $tenantId] === ['alice', 'museum']; }
+            public function mayActByToken(string $accountId, string $tenantId, \DateTimeImmutable $madeAt): bool { return [$accountId, $tenantId] === ['alice', 'museum'] && $madeAt >= $this->from; }
+        };
+
+        self::assertTrue($this->authenticate($store, $issued->token, 'museum', null, kept: $keptSince($madeAt))?->success);
+
+        // Nobody who has not shown the token itself, at its own site, ends it.
+        $id = strstr($issued->token, ':', true) ?: '';
+        $later = $keptSince($madeAt->modify('+1 second'));
+        self::assertFalse($this->authenticate($store, $id . ':guessed', 'museum', null, kept: $later)?->success);
+        self::assertFalse($this->authenticate($store, $issued->token, 'library', null, kept: $later)?->success);
+        self::assertFalse($store->findById($id)?->isRevoked());
+
+        // Refused also where it cannot be written down that it has ended.
+        $store->isReadOnly = true;
+        self::assertSame('The account of this personal access token cannot act here.', $this->authenticate($store, $issued->token, 'museum', null, kept: $later)?->reason);
+        self::assertFalse($store->findById($id)?->isRevoked());
+        $store->isReadOnly = false;
+
+        $refused = $this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], kept: $keptSince($madeAt->modify('+1 second')));
+        self::assertFalse($refused?->success, 'whatever the provider of the application says');
+        self::assertSame('The account of this personal access token cannot act here.', $refused->reason);
+
+        // It is off the account's list as well, and ended for good: the account never takes it back.
+        self::assertSame('Machine credential has been revoked.', $this->authenticate($store, $issued->token, 'museum', null, kept: $keptSince($madeAt))?->reason);
+        $other = $issuer->issueForAccount('alice', 'museum', 'a script');
+        $off = new class implements TokenAccountAccessInterface {
+            public function mayAct(string $accountId, string $tenantId): bool { return false; }
+            public function mayActByToken(string $accountId, string $tenantId, \DateTimeImmutable $madeAt): bool { return false; }
+        };
+        self::assertFalse($this->authenticate($store, $other->token, 'museum', null, kept: $off)?->success);
+        self::assertTrue($this->authenticate($store, $other->token, 'museum', null, kept: $keptSince($madeAt))?->success, 'an account that cannot act now ends nothing by it');
+    }
+
+    /** Whoever keeps the account looks it up in the database for each question. */
+    #[Test]
+    public function the_age_of_a_token_is_asked_once(): void
+    {
+        $kept = new class implements TokenAccountAccessInterface {
+            /** @var list<string> */
+            public array $asked = [];
+            public function mayAct(string $accountId, string $tenantId): bool { $this->asked[] = 'account'; return true; }
+            public function mayActByToken(string $accountId, string $tenantId, \DateTimeImmutable $madeAt): bool { $this->asked[] = 'token'; return $madeAt->getTimestamp() > 0; }
+        };
+        $ended = 0;
+        $end = static function () use (&$ended): void { $ended++; };
+
+        self::assertNull(TokenAccount::refusal($kept, null, 'alice', 'museum', new \DateTimeImmutable('@1'), $end, 't-1'));
+        self::assertSame([['token'], 0], [$kept->asked, $ended]);
+        self::assertNotNull(TokenAccount::refusal($kept, null, 'alice', 'museum', new \DateTimeImmutable('@0'), $end, 't-1'));
+        self::assertSame([['token', 'token', 'account'], 1], [$kept->asked, $ended]);
+    }
+
+    /** The other tests here set it by hand. Left out by the container, a token would be refused for ever and stay on the list. */
+    #[Test]
+    public function the_container_gives_the_handler_what_ends_a_token(): void
+    {
+        self::assertCount(1, (new \ReflectionProperty(MachineAuthHandler::class, 'issuer'))->getAttributes(InjectAsReadonly::class));
     }
 
     #[Test]
@@ -322,7 +395,7 @@ final class PersonalAccessTokenTest extends TestCase
     }
 
     /** @param array<string, AuthenticatableInterface>|null $accounts null = no user provider */
-    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null, ?PatKeptAccounts $kept = null): ?AuthResult
+    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null, ?AccountAccessInterface $kept = null): ?AuthResult
     {
         $handler = new MachineAuthHandler();
         (new \ReflectionProperty($handler, 'credentials'))->setValue($handler, $store);
@@ -332,6 +405,10 @@ final class PersonalAccessTokenTest extends TestCase
         }
         if ($kept !== null) {
             (new \ReflectionProperty($handler, 'accounts'))->setValue($handler, $kept);
+            $issuer = new MachineCredentialIssuer();
+            (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $store);
+            (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events ?? new PatEvents());
+            (new \ReflectionProperty($handler, 'issuer'))->setValue($handler, $issuer);
         }
         if ($acts !== null) {
             (new \ReflectionProperty($handler, 'acts'))->setValue($handler, $acts);
@@ -446,6 +523,7 @@ final class PatCredentials implements MachineCredentialRepositoryInterface, Mach
     private array $byId = [];
     /** @var array<string, true> */
     private array $firstUsed = [];
+    public bool $isReadOnly = false;
 
     public function findById(string $id): ?MachineCredential { return $this->byId[$id] ?? null; }
     public function claimFirstUse(string $credentialId, \DateTimeImmutable $at): bool
@@ -460,7 +538,11 @@ final class PatCredentials implements MachineCredentialRepositoryInterface, Mach
     public function releaseFirstUse(string $credentialId): void { unset($this->firstUsed[$credentialId]); }
     public function findByClientName(string $clientName): ?MachineCredential { return null; }
     public function save(MachineCredential $credential): void { $this->byId[$credential->getId()] = $credential; }
-    public function update(MachineCredential $credential): void { $this->byId[$credential->getId()] = $credential; }
+    public function update(MachineCredential $credential): void
+    {
+        $this->isReadOnly && throw new \RuntimeException('The database is read-only.');
+        $this->byId[$credential->getId()] = $credential;
+    }
     public function findAllActive(?string $tenantId = null): array { return array_values($this->byId); }
 }
 

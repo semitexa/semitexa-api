@@ -7,7 +7,8 @@ namespace Semitexa\Api\Domain\Contract;
 /**
  * Whether an account may act, asked at each use of a token that names it. Bound by the package whose accounts tokens are
  * made for: an application with a sign-in of its own binds UserProviderInterface to its own accounts, and that provider
- * knows none of these. An application that has a say in it as well binds an implementation of its own.
+ * knows none of these. An application that has a say in it as well binds an implementation of its own. One that can end
+ * all the tokens of an account at once implements {@see TokenAccountAccessInterface}.
  */
 interface AccountAccessInterface
 {
