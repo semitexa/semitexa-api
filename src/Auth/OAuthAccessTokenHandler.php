@@ -53,8 +53,13 @@ final class OAuthAccessTokenHandler implements AuthHandlerInterface
         if ($grant === null) {
             return AuthResult::failed('The access token is not valid here.');
         }
-        $reason = TokenAccount::whyItCannotAct($this->accounts ?? null, $this->users ?? null, $grant->getAccountId(), $grant->getTenantId());
+        $kept = $this->accounts ?? null;
+        $reason = TokenAccount::whyItCannotAct($kept, $this->users ?? null, $grant->getAccountId(), $grant->getTenantId(), $grant->getCreatedAt());
         if ($reason !== null) {
+            if (TokenAccount::isOver($kept, $grant->getAccountId(), $grant->getTenantId(), $grant->getCreatedAt())) {
+                $this->tokens->revoke($grant, new \DateTimeImmutable());
+            }
+
             return AuthResult::failed($reason);
         }
 

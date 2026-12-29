@@ -69,7 +69,7 @@ final class OAuthTokens
                 // Returned, not thrown: a code shown with the wrong binding stays spent.
                 return $e;
             }
-            $grant = self::grant($redeemed, $key, (string) $client->getClientName(), $now);
+            $grant = self::grant($redeemed, $key, (string) $client->getClientName());
             $this->grants->save($grant);
 
             return [$grant, $this->issue($grant, $key, $now)];
@@ -192,7 +192,7 @@ final class OAuthTokens
         }
     }
 
-    private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName, \DateTimeImmutable $now): OAuthGrant
+    private static function grant(OAuthAuthorizationCode $code, string $refreshKey, string $clientName): OAuthGrant
     {
         return new OAuthGrant(
             id: Uuid7::generate(),
@@ -204,7 +204,8 @@ final class OAuthTokens
             accountId: $code->getAccountId(),
             resource: $code->getResource(),
             scope: $code->getScope(),
-            createdAt: $now,
+            // Of the person's yes: whatever ends all that the account allowed before a moment ends this too.
+            createdAt: $code->getCreatedAt(),
         );
     }
 

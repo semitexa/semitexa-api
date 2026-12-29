@@ -26,7 +26,7 @@ use Semitexa\Api\Application\Service\OAuth\OAuthTokenRefused;
 use Semitexa\Api\Application\Service\OAuth\OAuthTokens;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Auth\OAuthAccessTokenHandler;
-use Semitexa\Api\Domain\Contract\AccountAccessInterface;
+use Semitexa\Api\Domain\Contract\TokenAccountAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
 use Semitexa\Api\Domain\Contract\OAuthAuthorizationCodeRepositoryInterface;
 use Semitexa\Api\Domain\Contract\OAuthGrantRepositoryInterface;
@@ -216,6 +216,24 @@ final class OAuthTokensTest extends TestCase
         $stored = json_encode($this->orm->getAdapter()->query('SELECT token_hash, kind FROM api_oauth_tokens')->fetchAll(), JSON_THROW_ON_ERROR);
         self::assertStringContainsString(hash('sha256', $access), $stored);
         self::assertStringNotContainsString($access, $stored);
+    }
+
+    /** The person said yes before the reset; the application came for its tokens after it, and renewed them later. */
+    #[Test]
+    public function an_application_is_as_old_as_the_yes_to_it(): void
+    {
+        $now = new \DateTimeImmutable();
+        $body = $this->body($this->post($this->codeForm($this->code($now->modify('-30 seconds')))));
+        self::assertTrue($this->use($body['access_token'], kept: true, countFrom: $now->modify('-40 seconds'))?->success);
+        $renewed = $this->refreshed($body['refresh_token'], $now->modify('+1 hour'));
+        self::assertNotNull($renewed);
+
+        self::assertFalse($this->use($renewed->accessToken, kept: false, countFrom: $now->modify('-10 seconds'))?->success);
+        self::assertTrue($this->use($renewed->accessToken, kept: true)?->success, 'an account that cannot act now ends nothing by it');
+        self::assertFalse($this->use($renewed->accessToken, kept: true, countFrom: $now->modify('-10 seconds'))?->success, 'a renewed token is no newer');
+
+        // Refused requests alone would have the application renew its tokens and ask for ever.
+        self::assertNull($this->refreshed($renewed->refreshToken, $now->modify('+2 hours')), 'it is told, and asks the person again');
     }
 
     /** tk-oauth-issuer-per-tenant: two sites of one app, each an authorization server at its own address. */
@@ -551,13 +569,13 @@ final class OAuthTokensTest extends TestCase
         return $body;
     }
 
-    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default'), ?string $site = null, ?bool $kept = null): ?AuthResult
+    private function use(string $token, string $path = '/mcp', string $host = 'shop.example', ?AuthenticatableInterface $account = new OAuthMember('alice', 'default'), ?string $site = null, ?bool $kept = null, ?\DateTimeImmutable $countFrom = null): ?AuthResult
     {
         $handler = new OAuthAccessTokenHandler();
         self::at($site, $handler);
         self::set($handler, 'tokens', $this->tokens);
         self::set($handler, 'users', new OAuthMembers($account));
-        self::set($handler, 'accounts', new OAuthKeptAccount('alice', 'default', $kept));
+        self::set($handler, 'accounts', new OAuthKeptAccount('alice', 'default', $kept, $countFrom));
 
         return $handler->handle(new class (new Request('POST', $path, ['Host' => $host, 'Authorization' => 'Bearer ' . $token], [], [], [], [])) {
             public function __construct(private readonly Request $request) {}
@@ -587,9 +605,10 @@ final readonly class OAuthMember implements AuthenticatableInterface
     public function getTenantId(): string { return $this->tenantId; }
 }
 
-final readonly class OAuthKeptAccount implements AccountAccessInterface
+final readonly class OAuthKeptAccount implements TokenAccountAccessInterface
 {
-    public function __construct(private string $id, private string $site, private ?bool $may) {}
+    public function __construct(private string $id, private string $site, private ?bool $may, private ?\DateTimeImmutable $countFrom) {}
+    public function mayActByToken(string $accountId, string $tenantId, \DateTimeImmutable $madeAt): ?bool { return $this->countFrom !== null && $madeAt < $this->countFrom ? false : $this->mayAct($accountId, $tenantId); }
     public function mayAct(string $accountId, string $tenantId): ?bool { return [$accountId, $tenantId] === [$this->id, $this->site] ? $this->may : null; }
 }
 

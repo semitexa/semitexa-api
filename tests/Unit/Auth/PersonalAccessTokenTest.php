@@ -11,6 +11,7 @@ use Semitexa\Api\Auth\MachineAuthHandler;
 use Semitexa\Api\Attribute\RequiresScope;
 use Semitexa\Api\Auth\MachinePrincipal;
 use Semitexa\Api\Domain\Contract\AccountAccessInterface;
+use Semitexa\Api\Domain\Contract\TokenAccountAccessInterface;
 use Semitexa\Api\Domain\Contract\ActAccessInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialFirstUseClaimInterface;
 use Semitexa\Api\Domain\Contract\MachineCredentialRepositoryInterface;
@@ -119,6 +120,36 @@ final class PersonalAccessTokenTest extends TestCase
 
         self::assertSame([true, true, false, true, false, false, false], array_values($said));
         self::assertSame(array_fill(0, 7, [['alice', 'museum']]), $asked, 'about this account at the site the token is for, once');
+    }
+
+    /** A reset that nobody could be told of has revoked nothing; whoever keeps the account still knows when it was. */
+    #[Test]
+    public function a_token_from_before_its_account_ended_them_all_acts_no_more(): void
+    {
+        [$store, $issuer] = $this->issuer();
+        $issued = $issuer->issueForAccount('alice', 'museum', 'claude desktop');
+        $madeAt = $store->findById(strstr($issued->token, ':', true) ?: '')?->getCreatedAt();
+        self::assertNotNull($madeAt);
+        $keptSince = static fn (\DateTimeImmutable $from): TokenAccountAccessInterface => new class ($from) implements TokenAccountAccessInterface {
+            public function __construct(private readonly \DateTimeImmutable $from) {}
+            public function mayAct(string $accountId, string $tenantId): bool { return [$accountId, $tenantId] === ['alice', 'museum']; }
+            public function mayActByToken(string $accountId, string $tenantId, \DateTimeImmutable $madeAt): bool { return [$accountId, $tenantId] === ['alice', 'museum'] && $madeAt >= $this->from; }
+        };
+
+        self::assertTrue($this->authenticate($store, $issued->token, 'museum', null, kept: $keptSince($madeAt))?->success);
+        $refused = $this->authenticate($store, $issued->token, 'museum', ['alice' => new PatAccount('alice', 'museum')], kept: $keptSince($madeAt->modify('+1 second')));
+        self::assertFalse($refused?->success, 'whatever the provider of the application says');
+        self::assertSame('The account of this personal access token cannot act here.', $refused->reason);
+
+        // It is off the account's list as well, and ended for good: the account never takes it back.
+        self::assertSame('Machine credential has been revoked.', $this->authenticate($store, $issued->token, 'museum', null, kept: $keptSince($madeAt))?->reason);
+        $other = $issuer->issueForAccount('alice', 'museum', 'a script');
+        $off = new class implements TokenAccountAccessInterface {
+            public function mayAct(string $accountId, string $tenantId): bool { return false; }
+            public function mayActByToken(string $accountId, string $tenantId, \DateTimeImmutable $madeAt): bool { return false; }
+        };
+        self::assertFalse($this->authenticate($store, $other->token, 'museum', null, kept: $off)?->success);
+        self::assertTrue($this->authenticate($store, $other->token, 'museum', null, kept: $keptSince($madeAt))?->success, 'an account that cannot act now ends nothing by it');
     }
 
     #[Test]
@@ -322,7 +353,7 @@ final class PersonalAccessTokenTest extends TestCase
     }
 
     /** @param array<string, AuthenticatableInterface>|null $accounts null = no user provider */
-    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null, ?PatKeptAccounts $kept = null): ?AuthResult
+    private function authenticate(PatCredentials $store, string $token, string $tenant, ?array $accounts, ?PatEvents $events = null, ?PatActs $acts = null, ?AccountAccessInterface $kept = null): ?AuthResult
     {
         $handler = new MachineAuthHandler();
         (new \ReflectionProperty($handler, 'credentials'))->setValue($handler, $store);
@@ -332,6 +363,10 @@ final class PersonalAccessTokenTest extends TestCase
         }
         if ($kept !== null) {
             (new \ReflectionProperty($handler, 'accounts'))->setValue($handler, $kept);
+            $issuer = new MachineCredentialIssuer();
+            (new \ReflectionProperty($issuer, 'credentials'))->setValue($issuer, $store);
+            (new \ReflectionProperty($issuer, 'events'))->setValue($issuer, $events ?? new PatEvents());
+            (new \ReflectionProperty($handler, 'issuer'))->setValue($handler, $issuer);
         }
         if ($acts !== null) {
             (new \ReflectionProperty($handler, 'acts'))->setValue($handler, $acts);
