@@ -7,6 +7,8 @@ namespace Semitexa\Api\Auth;
 use Semitexa\Api\Domain\Model\MachineCredential;
 use Semitexa\Core\Auth\ActsForAccountInterface;
 use Semitexa\Core\Auth\AuthenticatableInterface;
+use Semitexa\Core\Tool\AppAccessSubject;
+use Semitexa\Core\Tool\AppAccessSubjectSourceInterface;
 
 /**
  * AuthenticatableInterface adapter that wraps a MachineCredential.
@@ -23,7 +25,7 @@ use Semitexa\Core\Auth\AuthenticatableInterface;
  * }
  * ```
  */
-final readonly class MachinePrincipal implements AuthenticatableInterface, ActsForAccountInterface
+final readonly class MachinePrincipal implements AuthenticatableInterface, ActsForAccountInterface, AppAccessSubjectSourceInterface
 {
     public function __construct(
         public readonly MachineCredential $credential,
@@ -64,5 +66,26 @@ final readonly class MachinePrincipal implements AuthenticatableInterface, ActsF
     public function actingAccountId(): ?string
     {
         return $this->credential->getOwnerUserId();
+    }
+
+    /**
+     * Who the credential is to the rule that says which apps a site has open, as `POST /mcp` has it
+     * (semitexa/mcp): a personal access token is its account and no more; a service credential bound to
+     * no site is the operator, the install's owner; one bound to a site is that site, there and nowhere else.
+     */
+    public function appAccessSubject(?string $tenantId): AppAccessSubject
+    {
+        $account = $this->credential->getOwnerUserId();
+        if ($account !== null) {
+            return $account !== '' ? AppAccessSubject::account($account) : AppAccessSubject::guest();
+        }
+        $boundTo = $this->credential->getTenantId();
+        if ($boundTo === null) {
+            return AppAccessSubject::owner($this->credential->getId());
+        }
+
+        // The root site is `default` to a credential and '' to the rule; a credential bound to '' is a
+        // broken one, which authenticates nowhere.
+        return $boundTo !== '' && $tenantId === ($boundTo === 'default' ? '' : $boundTo) ? AppAccessSubject::siteCredential($tenantId) : AppAccessSubject::guest();
     }
 }
