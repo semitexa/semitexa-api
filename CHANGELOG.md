@@ -10,7 +10,7 @@ It begins with 2026.12.30.0435; what earlier releases changed is in their tags a
 ## Unreleased
 
 ### Changed
-- A machine credential says who it is to the rule about the apps of a site: one bound to no site is the owner of the install, one bound to a site is that site, and a personal access token stays its account. Until now a route that belongs to an app took every service credential for a guest, so it was refused where the app is restricted, and one bound to no site also where the app is off. `POST /mcp` already had it so. **Check** a service credential that must not reach a restricted app: give it other scopes, or none for that route.
+- A machine credential says who it is to the rule about the apps of a site: one bound to no site is the owner of the install, one bound to a site is that site, and a personal access token stays its account. Until now a route that belongs to an app took every service credential for a guest, so it was refused where the app is restricted, and one bound to no site also where the app is off or is for the owner of the install alone. `POST /mcp` already had it so. **Check** the service credentials that must not reach such an app, and those bound to no site first: give them other scopes, or none for that route.
 
 ## 2026.12.30.0435 — 2026-12-30
 

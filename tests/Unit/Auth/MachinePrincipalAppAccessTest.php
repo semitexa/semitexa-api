@@ -37,6 +37,7 @@ final class MachinePrincipalAppAccessTest extends TestCase
     {
         $principal = new MachinePrincipal(new MachineCredential(id: 'c-1', clientName: 'x', secretHash: 'h', tenantId: $boundTo, ownerUserId: $account));
 
-        self::assertEquals($who, $principal->appAccessSubject($asked));
+        // Part by part: to assertEquals() the admin of the root site ('') and nobody's (null) are one.
+        self::assertSame(get_object_vars($who), get_object_vars($principal->appAccessSubject($asked)));
     }
 }
